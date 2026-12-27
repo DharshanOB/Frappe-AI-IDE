@@ -10,6 +10,7 @@ use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, ParentElement, Pixels, Render, Styled, Task, WeakEntity, Window, actions, px,
 };
+use project::Project;
 use serde::Deserialize;
 use ui::{IconButton, IconName, Label, LabelSize, ListItem, Tooltip, prelude::*};
 use workspace::{
@@ -51,7 +52,7 @@ enum LoadState {
 }
 
 pub struct GithubIssuesPanel {
-    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
     focus_handle: FocusHandle,
     state: LoadState,
     position: DockPosition,
@@ -73,28 +74,23 @@ impl GithubIssuesPanel {
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
         workspace.update_in(&mut cx, |workspace, _window, cx| {
-            let workspace_handle = cx.entity().downgrade();
-            let _ = workspace;
-            cx.new(|cx| Self::new(workspace_handle, cx))
+            let project = workspace.project().clone();
+            cx.new(|cx| Self::new(project, cx))
         })
     }
 
-    fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
-            workspace,
+    fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+        Self {
+            project,
             focus_handle: cx.focus_handle(),
             state: LoadState::Idle,
             position: DockPosition::Right,
             fetch_task: Task::ready(()),
-        };
-        this.refresh(cx);
-        this
+        }
     }
 
     fn project_root(&self, cx: &App) -> Option<PathBuf> {
-        let workspace = self.workspace.upgrade()?;
-        let project = workspace.read(cx).project().clone();
-        let worktree = project.read(cx).visible_worktrees(cx).next()?;
+        let worktree = self.project.read(cx).visible_worktrees(cx).next()?;
         Some(worktree.read(cx).abs_path().to_path_buf())
     }
 
@@ -251,7 +247,15 @@ impl Panel for GithubIssuesPanel {
         Box::new(ToggleFocus)
     }
 
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        // Load lazily the first time the panel is shown (and retry after a failure), so nothing
+        // runs while the workspace is still starting up.
+        if active && matches!(self.state, LoadState::Idle | LoadState::Failed(_)) {
+            self.refresh(cx);
+        }
+    }
+
     fn activation_priority(&self) -> u32 {
-        5
+        8
     }
 }
