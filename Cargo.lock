@@ -7255,22 +7255,29 @@ dependencies = [
 name = "github_issues_panel"
 version = "0.1.0"
 dependencies = [
+ "agent",
+ "agent_ui",
  "anyhow",
+ "collections",
  "editor",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "language_model",
  "menu",
  "paths",
  "project",
  "serde",
  "serde_json",
  "settings",
+ "task",
+ "terminal_view",
  "theme",
  "theme_settings",
  "ui",
  "ui_input",
  "util",
+ "uuid",
  "workspace",
 ]
 

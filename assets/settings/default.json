@@ -1101,6 +1101,9 @@
   "github_issues_panel": {
     // Where to dock the GitHub issues panel. Can be 'left' or 'right'.
     "dock": "right",
+    // Absolute path of `frappe-runner.js` for "Run with agent". Project settings cannot change it.
+    // When null, the FRAPPE_RUNNER environment variable is used.
+    "runner": null,
   },
   "git_panel": {
     // Show "relative" or "absolute" dates in commit history.

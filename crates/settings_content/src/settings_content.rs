@@ -1467,6 +1467,12 @@ pub struct GithubIssuesPanelSettingsContent {
     ///
     /// Default: right
     pub dock: Option<DockSide>,
+    /// Absolute path of `frappe-runner.js`, which "Run with agent" starts with Node. Read from user
+    /// settings only, never from a project. Without it, the `FRAPPE_RUNNER` environment variable is
+    /// used.
+    ///
+    /// Default: null
+    pub runner: Option<String>,
 }
 
 #[derive(
