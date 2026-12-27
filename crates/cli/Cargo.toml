@@ -19,7 +19,8 @@ required-features = ["cli"]
 
 [features]
 no-bundled-uninstall = ["cli"]
-default = ["cli"]
+# script/uninstall.sh removes the official Zed's files, so `cli --uninstall` is left out.
+default = ["cli", "no-bundled-uninstall"]
 cli = [
     "dep:askpass",
     "dep:clap",

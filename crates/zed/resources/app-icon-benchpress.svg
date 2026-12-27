@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Original Benchpress artwork: a loaded barbell over a bench. Not derived from Zed's icon. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#12343b"/>
+  <g fill="#f4b942">
+    <rect x="236" y="300" width="64" height="248" rx="24"/>
+    <rect x="320" y="340" width="48" height="168" rx="20"/>
+    <rect x="656" y="340" width="48" height="168" rx="20"/>
+    <rect x="724" y="300" width="64" height="248" rx="24"/>
+  </g>
+  <rect x="180" y="406" width="664" height="36" rx="18" fill="#f7f3e8"/>
+  <g fill="#f7f3e8">
+    <rect x="292" y="620" width="440" height="56" rx="28"/>
+    <rect x="352" y="660" width="40" height="124" rx="12"/>
+    <rect x="632" y="660" width="40" height="124" rx="12"/>
+  </g>
+</svg>

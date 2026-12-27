@@ -1,4 +1,3 @@
-use client::ZED_URL_SCHEME;
 use gpui::{AsyncApp, actions};
 
 actions!(
@@ -9,6 +8,7 @@ actions!(
     ]
 );
 
-pub async fn register_zed_scheme(cx: &AsyncApp) -> anyhow::Result<()> {
-    cx.update(|cx| cx.register_url_scheme(ZED_URL_SCHEME)).await
+/// Always fails: `zed://` links belong to the official Zed, which may be installed next to this app.
+pub async fn register_zed_scheme(_: &AsyncApp) -> anyhow::Result<()> {
+    anyhow::bail!("Benchpress does not take over zed:// links.")
 }
