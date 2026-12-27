@@ -10,8 +10,8 @@ use anyhow::{Result, anyhow};
 use fs::{FakeFs, Fs as _};
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, Modifiers, Task,
-    TestAppContext, VisualTestContext, Window, point,
+    App, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, Modifiers, PromptButton,
+    Task, TestAppContext, VisualTestContext, Window, point,
 };
 use project::Project;
 use serde_json::json;
@@ -25,7 +25,8 @@ use workspace::{
 };
 
 use crate::{
-    GithubClient, GithubIssuesPanel, LoadState, RUN_RECORDS_INTERVAL, Refresh,
+    GithubClient, GithubIssuesPanel, LoadState, RUN_ANSWER, RUN_PROMPT_ANSWERS,
+    RUN_RECORDS_INTERVAL, Refresh,
     issues::{
         Issue, IssueComment, IssueDetail, IssueFilter, IssueLabel, IssueQuery, IssueSource,
         IssueState,
@@ -587,11 +588,15 @@ async fn run_asks_first_and_then_starts_the_runner_without_a_shell(cx: &mut Test
     for text in ["Issue 1", "frappe/erpnext", "anyone", "/tools/runner.js"] {
         assert!(warning.contains(text), "{warning}");
     }
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
-    assert!(terminal.0.lock().unwrap().is_empty());
-
-    click("github-issue-run-1", cx);
+    for (index, answer) in RUN_PROMPT_ANSWERS.into_iter().enumerate() {
+        if index == RUN_ANSWER {
+            continue;
+        }
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        assert!(terminal.0.lock().unwrap().is_empty(), "{answer}");
+        click("github-issue-run-1", cx);
+    }
     cx.simulate_prompt_answer("Run");
     cx.run_until_parked();
     let tasks = terminal.0.lock().unwrap().clone();
@@ -615,6 +620,19 @@ async fn run_asks_first_and_then_starts_the_runner_without_a_shell(cx: &mut Test
         notice(&panel, cx).contains("node was not found"),
         "a failed start is reported"
     );
+}
+
+#[test]
+fn no_key_of_the_confirm_prompt_starts_a_run() {
+    let answers = RUN_PROMPT_ANSWERS.map(PromptButton::from);
+    assert_eq!(answers[RUN_ANSWER].label().as_ref(), "Run");
+    assert!(
+        answers[0].is_cancel(),
+        "Return in Zed's own prompt gives the first answer, Escape gives Cancel"
+    );
+    // Same rule as `initial_focus_ix` in gpui's native macOS prompt: Space presses this button.
+    let focused = answers.iter().rposition(|answer| !answer.is_cancel());
+    assert_ne!(focused, Some(RUN_ANSWER));
 }
 
 #[gpui::test]

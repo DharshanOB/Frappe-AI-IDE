@@ -61,6 +61,11 @@ actions!(
 );
 
 const PANEL_KEY: &str = "GithubIssuesPanel";
+/// No key may start a run by accident. Escape gives "Cancel", and so does Return in Zed's own prompt.
+/// The native macOS prompt focuses the last answer that is not "Cancel", so Space presses
+/// "Don't Run". No button has Return there, because gpui gives the first one Escape instead.
+const RUN_PROMPT_ANSWERS: [&str; 3] = ["Cancel", "Run", "Don't Run"];
+const RUN_ANSWER: usize = 1;
 const RUN_RECORDS_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
@@ -397,10 +402,9 @@ impl GithubIssuesPanel {
                     PromptLevel::Warning,
                     &format!("Run issue #{} with an agent?", source.number),
                     Some(&run_warning(&task, &source, &title, prompt_is_markdown)),
-                    // The first answer is the default.
-                    &["Cancel", "Run"],
+                    &RUN_PROMPT_ANSWERS,
                 );
-                if answer.await != Ok(1) {
+                if answer.await != Ok(RUN_ANSWER) {
                     return Ok(());
                 }
                 // Not inside an update of this panel: revealing the terminal can update the dock
