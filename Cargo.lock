@@ -7252,6 +7252,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "github_issues_panel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "project",
+ "serde",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "github_releases"
 version = "0.1.0"
 dependencies = [
@@ -23277,6 +23291,7 @@ dependencies = [
  "git_hosting_providers",
  "git_ui",
  "git_ui_core",
+ "github_issues_panel",
  "go_to_line",
  "gpui",
  "gpui_http_client",
