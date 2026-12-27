@@ -102,6 +102,26 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn remove_worktree(panel: &Entity<GithubIssuesPanel>, cx: &mut VisualTestContext) {
+    let project = panel.read_with(cx, |panel, _| panel.project.clone());
+    project.update(cx, |project, cx| {
+        let id = project.visible_worktrees(cx).next().unwrap().read(cx).id();
+        project.remove_worktree(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+async fn add_worktree(panel: &Entity<GithubIssuesPanel>, path: &str, cx: &mut VisualTestContext) {
+    let project = panel.read_with(cx, |panel, _| panel.project.clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path, true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+}
+
 fn failure(panel: &Entity<GithubIssuesPanel>, cx: &mut VisualTestContext) -> String {
     panel.read_with(cx, |panel, _| match &panel.state {
         LoadState::Failed(message) => message.clone(),
@@ -306,4 +326,102 @@ async fn dock_position_is_saved_in_user_settings(cx: &mut TestAppContext) {
     let saved = fs.load(paths::settings_file()).await.unwrap();
     assert!(saved.contains("github_issues_panel"), "{saved}");
     assert!(saved.contains("\"left\""), "{saved}");
+}
+
+#[gpui::test]
+async fn refresh_without_a_folder_drops_the_running_fetch(cx: &mut TestAppContext) {
+    let (panel, github, _, cx) = panel_for_files(json!({}), cx).await;
+    activate(&panel, cx);
+    remove_worktree(&panel, cx);
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+
+    assert!(!github.respond(0, Ok(vec![issue(1)]), cx));
+    assert!(failure(&panel, cx).contains("Open a local folder"));
+    assert!(cx.debug_bounds("github-issue-1").is_none());
+}
+
+#[gpui::test]
+async fn visible_panel_follows_the_project_root(cx: &mut TestAppContext) {
+    let (panel, github, fs, cx) = panel_for_files(
+        json!({".frappe-ide.json": r#"{"repo": "frappe/erpnext"}"#}),
+        cx,
+    )
+    .await;
+    fs.insert_tree(path!("/second"), json!({})).await;
+    activate(&panel, cx);
+    github.respond(0, Ok(vec![issue(1)]), cx);
+
+    add_worktree(&panel, path!("/second"), cx).await;
+    assert_eq!(
+        github.queries().len(),
+        1,
+        "the root is still the first folder"
+    );
+
+    remove_worktree(&panel, cx);
+    assert_eq!(github.queries().len(), 2);
+    assert_eq!(github.queries()[1].root, Path::new(path!("/second")));
+    assert!(cx.debug_bounds("github-issues-repo").is_none());
+
+    remove_worktree(&panel, cx);
+    assert!(!github.respond(1, Ok(vec![issue(2)]), cx));
+    assert!(failure(&panel, cx).contains("Open a local folder"));
+
+    add_worktree(&panel, path!("/project"), cx).await;
+    assert_eq!(github.queries().len(), 3);
+}
+
+#[gpui::test]
+async fn hidden_panel_forgets_the_old_root_and_loads_when_shown(cx: &mut TestAppContext) {
+    let (panel, github, fs, cx) = panel_for_files(json!({}), cx).await;
+    fs.insert_tree(path!("/second"), json!({})).await;
+    activate(&panel, cx);
+    github.respond(0, Ok(vec![issue(1)]), cx);
+    panel.update_in(cx, |panel, window, cx| panel.set_active(false, window, cx));
+
+    remove_worktree(&panel, cx);
+    add_worktree(&panel, path!("/second"), cx).await;
+    assert!(cx.debug_bounds("github-issue-1").is_none());
+    assert_eq!(github.queries().len(), 1);
+
+    activate(&panel, cx);
+    assert_eq!(github.queries()[1].root, Path::new(path!("/second")));
+}
+
+#[gpui::test]
+async fn override_repo_stays_visible_while_loading_and_after_an_error(cx: &mut TestAppContext) {
+    let (panel, github, fs, cx) = panel_for_files(
+        json!({".frappe-ide.json": r#"{"repo": "frappe/erpnext"}"#}),
+        cx,
+    )
+    .await;
+    activate(&panel, cx);
+    assert!(cx.debug_bounds("github-issues-loading").is_some());
+    assert!(cx.debug_bounds("github-issues-repo").is_some());
+    github.respond(0, Err(anyhow!("gh failed: not found")), cx);
+    assert!(cx.debug_bounds("github-issues-error").is_some());
+    assert!(cx.debug_bounds("github-issues-repo").is_some());
+
+    fs.insert_file(path!("/project/.frappe-ide.json"), b"{".to_vec())
+        .await;
+    click("github-issues-refresh", cx);
+    assert!(cx.debug_bounds("github-issues-error").is_some());
+    assert!(
+        cx.debug_bounds("github-issues-repo").is_none(),
+        "an unreadable override names no repo"
+    );
+}
+
+#[test]
+fn missing_project_root_is_not_reported_as_missing_gh() {
+    let query = IssueQuery {
+        root: std::env::temp_dir().join("github-issues-panel-test-no-such-folder"),
+        repo: None,
+        filter: IssueFilter::default(),
+    };
+    let error = futures::executor::block_on(crate::fetch_with_gh(query)).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no longer exists"),
+        "{error:#}"
+    );
 }

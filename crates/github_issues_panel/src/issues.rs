@@ -1,6 +1,6 @@
 //! Pure data for the issues panel: what to ask `gh` for and how to read what comes back.
 
-use std::path::PathBuf;
+use std::{io::Read, path::PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use serde::Deserialize;
 /// Project file that may name the GitHub repository. It belongs to the opened repository, so its
 /// content is untrusted.
 pub(crate) const PROJECT_FILE: &str = ".frappe-ide.json";
-pub(crate) const MAX_PROJECT_FILE_BYTES: u64 = 64 * 1024;
+const MAX_PROJECT_FILE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct IssueLabel {
@@ -97,6 +97,19 @@ impl RepoName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Never reads more than the limit, even when the file grows after its size was looked up.
+pub(crate) fn read_project_file(reader: impl Read) -> Result<Vec<u8>> {
+    let mut content = Vec::new();
+    reader
+        .take(MAX_PROJECT_FILE_BYTES + 1)
+        .read_to_end(&mut content)?;
+    ensure!(
+        content.len() as u64 <= MAX_PROJECT_FILE_BYTES,
+        "it is too large"
+    );
+    Ok(content)
 }
 
 /// Reads only the `repo` key of the project file; every other key is ignored.
@@ -276,6 +289,15 @@ mod tests {
         ] {
             assert!(parse_repo_override(invalid).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn project_file_reads_stop_at_the_limit() -> anyhow::Result<()> {
+        let limit = MAX_PROJECT_FILE_BYTES as usize;
+        assert_eq!(read_project_file(&vec![b' '; limit][..])?.len(), limit);
+        assert!(read_project_file(&vec![b' '; limit + 1][..]).is_err());
+        assert!(read_project_file(std::io::repeat(b' ')).is_err());
         Ok(())
     }
 

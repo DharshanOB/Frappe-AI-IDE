@@ -14,7 +14,8 @@ use fs::Fs;
 use futures::{FutureExt as _, future::BoxFuture};
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Pixels, Render, Styled, Task, WeakEntity, Window, actions, px,
+    IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task, WeakEntity, Window,
+    actions, px,
 };
 use project::Project;
 use settings::{DockSide, RegisterSetting, Settings};
@@ -29,8 +30,8 @@ use workspace::{
 };
 
 use issues::{
-    Issue, IssueFilter, IssueQuery, IssueState, MAX_PROJECT_FILE_BYTES, PROJECT_FILE, RepoName,
-    gh_arguments, label_from_text, parse_issues, parse_repo_override,
+    Issue, IssueFilter, IssueQuery, IssueState, PROJECT_FILE, RepoName, gh_arguments,
+    label_from_text, parse_issues, parse_repo_override, read_project_file,
 };
 
 actions!(
@@ -70,10 +71,7 @@ type IssueFetcher = Arc<dyn Fn(IssueQuery) -> BoxFuture<'static, Result<Vec<Issu
 enum LoadState {
     Idle,
     Loading,
-    Loaded {
-        repo: Option<RepoName>,
-        issues: Vec<Issue>,
-    },
+    Loaded(Vec<Issue>),
     Failed(String),
 }
 
@@ -85,7 +83,12 @@ pub struct GithubIssuesPanel {
     filter: IssueFilter,
     label_input: Entity<InputField>,
     state: LoadState,
+    is_active: bool,
+    /// The folder that `state` and `repo_override` belong to.
+    root: Option<PathBuf>,
+    repo_override: Option<RepoName>,
     fetch_task: Task<()>,
+    _project_subscription: Subscription,
 }
 
 pub fn init(cx: &mut App) {
@@ -115,6 +118,13 @@ impl GithubIssuesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let project_subscription = cx.subscribe(&project, |this, _, event, cx| match event {
+            project::Event::WorktreeAdded(_)
+            | project::Event::WorktreeRemoved(_)
+            | project::Event::WorktreeOrderChanged
+            | project::Event::WorktreePathsChanged { .. } => this.project_root_may_have_changed(cx),
+            _ => {}
+        });
         Self {
             fs: project.read(cx).fs().clone(),
             project,
@@ -124,7 +134,11 @@ impl GithubIssuesPanel {
             label_input: cx
                 .new(|cx| InputField::new(window, cx, "Filter by label, then press Enter")),
             state: LoadState::Idle,
+            is_active: false,
+            root: None,
+            repo_override: None,
             fetch_task: Task::ready(()),
+            _project_subscription: project_subscription,
         }
     }
 
@@ -137,34 +151,60 @@ impl GithubIssuesPanel {
         Some(worktree.read(cx).abs_path().to_path_buf())
     }
 
+    fn project_root_may_have_changed(&mut self, cx: &mut Context<Self>) {
+        if self.project_root(cx) == self.root {
+            return;
+        }
+        self.fetch_task = Task::ready(());
+        self.state = LoadState::Idle;
+        self.root = None;
+        self.repo_override = None;
+        cx.notify();
+        if self.is_active {
+            self.refresh(cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.project_root(cx) else {
+        // Dropping the task cancels a fetch that is still running, so a slow answer for an older
+        // filter or folder can never overwrite a newer state.
+        self.fetch_task = Task::ready(());
+        cx.notify();
+        self.root = self.project_root(cx);
+        let Some(root) = self.root.clone() else {
+            self.repo_override = None;
             self.state = LoadState::Failed("Open a local folder to see its issues.".into());
-            cx.notify();
             return;
         };
         self.state = LoadState::Loading;
-        cx.notify();
         let fs = self.fs.clone();
         let fetcher = self.fetcher.clone();
         let filter = self.filter.clone();
-        let fetch = cx.background_spawn(async move {
-            let repo = load_repo_override(fs.as_ref(), &root).await?;
-            let query = IssueQuery {
-                root,
-                repo: repo.clone(),
-                filter,
-            };
-            let issues = fetcher(query).await?;
-            anyhow::Ok((repo, issues))
-        });
-        // Replacing the task cancels a fetch that is still running, so a slow answer to an older
-        // filter can never overwrite a newer one.
         self.fetch_task = cx.spawn(async move |this, cx| {
-            let result = fetch.await;
+            let repo = cx
+                .background_spawn({
+                    let root = root.clone();
+                    async move { load_repo_override(fs.as_ref(), &root).await }
+                })
+                .await;
+            let shown = this.update(cx, |this, cx| {
+                this.repo_override = repo.as_ref().ok().cloned().flatten();
+                cx.notify();
+            });
+            if shown.is_err() {
+                return;
+            }
+            let result = match repo {
+                Ok(repo) => {
+                    let query = IssueQuery { root, repo, filter };
+                    cx.background_spawn(async move { fetcher(query).await })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 this.state = match result {
-                    Ok((repo, issues)) => LoadState::Loaded { repo, issues },
+                    Ok(issues) => LoadState::Loaded(issues),
                     Err(error) => LoadState::Failed(format!("{error:#}")),
                 };
                 cx.notify();
@@ -242,14 +282,13 @@ async fn load_repo_override(fs: &dyn Fs, root: &Path) -> Result<Option<RepoName>
         let Some(metadata) = fs.metadata(&path).await? else {
             return Ok(None);
         };
-        // The opened repository controls this file: do not follow a link out of the project, block
-        // on a pipe or read an endless file.
+        // The opened repository controls this file: do not follow a link out of the project or
+        // block on a pipe.
         ensure!(
             !metadata.is_symlink && !metadata.is_dir && !metadata.is_fifo,
             "it must be a regular file"
         );
-        ensure!(metadata.len <= MAX_PROJECT_FILE_BYTES, "it is too large");
-        parse_repo_override(&fs.load_bytes(&path).await?)
+        parse_repo_override(&read_project_file(fs.open_sync(&path).await?)?)
     };
     load.await
         .with_context(|| format!("reading {PROJECT_FILE}"))
@@ -278,6 +317,12 @@ async fn fetch_with_gh(query: IssueQuery) -> Result<Vec<Issue>> {
             Err(error) => return Err(error).with_context(|| format!("running `{program}`")),
         }
     }
+    // A missing working directory is reported as "not found" too.
+    ensure!(
+        query.root.is_dir(),
+        "The project folder no longer exists: {}",
+        query.root.display()
+    );
     bail!("`gh` was not found. Install the GitHub CLI and run `gh auth login`.")
 }
 
@@ -291,10 +336,6 @@ impl Focusable for GithubIssuesPanel {
 
 impl Render for GithubIssuesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let repo = match &self.state {
-            LoadState::Loaded { repo, .. } => repo.as_ref(),
-            _ => None,
-        };
         let header = h_flex()
             .justify_between()
             .px_2()
@@ -303,7 +344,7 @@ impl Render for GithubIssuesPanel {
                 h_flex()
                     .gap_2()
                     .child(Label::new("GitHub Issues"))
-                    .when_some(repo, |this, repo| {
+                    .when_some(self.repo_override.as_ref(), |this, repo| {
                         this.child(
                             div().debug_selector(|| "github-issues-repo".into()).child(
                                 Label::new(repo.as_str().to_string())
@@ -338,12 +379,12 @@ impl Render for GithubIssuesPanel {
             LoadState::Failed(error) => {
                 message("github-issues-error", error.clone().into(), Color::Error)
             }
-            LoadState::Loaded { issues, .. } if issues.is_empty() => message(
+            LoadState::Loaded(issues) if issues.is_empty() => message(
                 "github-issues-empty",
                 "No issues match the filters.".into(),
                 Color::Muted,
             ),
-            LoadState::Loaded { issues, .. } => {
+            LoadState::Loaded(issues) => {
                 v_flex().children(issues.iter().enumerate().map(|(ix, issue)| {
                     let number = issue.number;
                     let url = issue.url.clone();
@@ -440,6 +481,7 @@ impl Panel for GithubIssuesPanel {
     }
 
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        self.is_active = active;
         // Load lazily the first time the panel is shown (and retry after a failure), so nothing
         // runs while the workspace is still starting up.
         if active && matches!(self.state, LoadState::Idle | LoadState::Failed(_)) {
