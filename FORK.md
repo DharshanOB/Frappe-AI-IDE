@@ -8,7 +8,7 @@ Modified since 2026-12-27. The main changes:
 - Name, bundle id, icon, binary name and data folders of the `dev` release channel
 - No takeover of `zed://` links, of the `zed` command or of Zed's uninstaller
 
-`git diff main` shows every change; `main` is an unmodified copy of upstream.
+`git diff main...dev` shows every change; `main` is an unmodified copy of upstream.
 
 ## License
 
