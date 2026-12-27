@@ -7256,11 +7256,20 @@ name = "github_issues_panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "editor",
+ "fs",
+ "futures 0.3.34",
  "gpui",
+ "menu",
+ "paths",
  "project",
  "serde",
  "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
  "ui",
+ "ui_input",
  "util",
  "workspace",
 ]

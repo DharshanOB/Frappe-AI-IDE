@@ -6509,6 +6509,7 @@ mod tests {
                 "git_graph",
                 "git_panel",
                 "git_picker",
+                "github_issues_panel",
                 "go_to_line",
                 "highlights_tree_view",
                 "icon_theme_selector",

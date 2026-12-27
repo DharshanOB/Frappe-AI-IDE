@@ -1098,6 +1098,10 @@
     // Show "absolute" or "relative" dates in graph rows.
     "date_style": "absolute",
   },
+  "github_issues_panel": {
+    // Where to dock the GitHub issues panel. Can be 'left' or 'right'.
+    "dock": "right",
+  },
   "git_panel": {
     // Show "relative" or "absolute" dates in commit history.
     "date_style": "relative",
