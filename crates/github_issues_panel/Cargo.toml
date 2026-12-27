@@ -19,6 +19,7 @@ collections.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
+markdown.workspace = true
 menu.workspace = true
 project.workspace = true
 serde.workspace = true
@@ -31,6 +32,9 @@ util.workspace = true
 uuid.workspace = true
 workspace.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 agent = { workspace = true, features = ["test-support"] }
 agent_ui = { workspace = true, features = ["test-support"] }
@@ -41,6 +45,7 @@ language_model = { workspace = true, features = ["test-support"] }
 paths.workspace = true
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_settings.workspace = true

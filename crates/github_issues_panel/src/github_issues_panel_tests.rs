@@ -673,6 +673,84 @@ async fn missing_runner_is_reported_before_asking(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn issue_with_a_record_is_not_offered_a_run_that_would_be_refused(cx: &mut TestAppContext) {
+    let (panel, _workspace, github, fs, cx) =
+        panel_in_workspace(json!({}), Some(path!("/tools/runner.js")), cx).await;
+    fs.insert_tree(path!("/tools"), json!({"runner.js": ""}))
+        .await;
+    fs.insert_tree(
+        path!("/work/.frappe-runs"),
+        json!({"project-issue-1.json": "{"}),
+    )
+    .await;
+    activate(&panel, cx);
+    github.respond(0, Ok(vec![issue(1), issue(2)]), cx);
+    click("github-issue-run-1", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(notice(&panel, cx).contains("already has a run"));
+    click("github-issue-run-2", cx);
+    assert!(cx.has_pending_prompt());
+}
+
+#[gpui::test]
+async fn run_records_stay_while_the_list_reloads(cx: &mut TestAppContext) {
+    let (panel, github, fs, cx) = panel_for_files(json!({}), cx).await;
+    fs.insert_tree(
+        path!("/work/.frappe-runs"),
+        json!({"project-issue-1.json": r#"{"issue": 1, "status": "ready"}"#}),
+    )
+    .await;
+    activate(&panel, cx);
+    github.respond(0, Ok(vec![issue(1)]), cx);
+    click("github-issues-refresh", cx);
+    cx.executor().advance_clock(RUN_RECORDS_INTERVAL);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("github-issues-loading").is_some());
+    assert!(panel.read_with(cx, |panel, _| panel.runs.contains_key(&1)));
+}
+
+#[test]
+fn run_warning_shows_exact_paths_and_no_markup() {
+    let source = IssueSource {
+        root: "/work/my \u{202e}app\n*x*".into(),
+        repo: None,
+        number: 1,
+    };
+    let task = crate::runner_task(Path::new("/tools/runner.js"), &source).unwrap();
+    let title = "[ok](https://evil.example) **bold**";
+    let plain = crate::run_warning(&task, &source, title, false);
+    assert!(plain.contains(title), "{plain}");
+    assert!(plain.contains("--repo-dir '/work/my app *x*'"), "{plain}");
+    assert!(plain.contains("Folder: '/work/my app *x*'"), "{plain}");
+    let markdown = crate::run_warning(&task, &source, title, true);
+    assert!(!markdown.contains("[ok]("), "{markdown}");
+    assert!(!markdown.contains("**bold**"), "{markdown}");
+    assert!(!markdown.contains(" *x*"), "{markdown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn untrusted_files_are_opened_without_following_links_or_blocking() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let directory = tempfile::tempdir()?;
+    let path = |name: &str| directory.path().join(name);
+    std::fs::write(path("file"), "content")?;
+    std::os::unix::fs::symlink(path("file"), path("link"))?;
+    let pipe = std::ffi::CString::new(path("pipe").as_os_str().as_bytes())?;
+    // SAFETY: `pipe` is a valid C string for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+
+    assert!(crate::open_regular_file(&path("missing"))?.is_none());
+    let file = crate::open_regular_file(&path("file"))?.unwrap();
+    assert_eq!(std::io::read_to_string(file)?, "content");
+    for refused in [path("link"), path("pipe"), directory.path().to_path_buf()] {
+        assert!(crate::open_regular_file(&refused).is_err(), "{refused:?}");
+    }
+    Ok(())
+}
+
+#[gpui::test]
 async fn run_records_are_followed_while_the_panel_is_visible(cx: &mut TestAppContext) {
     let (panel, github, fs, cx) = panel_for_files(json!({}), cx).await;
     let record = |number: u64, status: &str, pull_request: &str| {
@@ -748,10 +826,19 @@ async fn prompt_goes_to_the_clipboard_without_an_agent_panel(cx: &mut TestAppCon
     activate(&panel, cx);
     github.respond(0, Ok(vec![issue(1)]), cx);
     click("github-issue-1", cx);
-    github.respond_detail(0, Ok(detail()), cx);
+    let detail = IssueDetail {
+        body: "[\u{200e}@key](file:///secret) @/etc/passwd @~/x @.env".into(),
+        ..detail()
+    };
+    github.respond_detail(0, Ok(detail), cx);
     click("github-issue-send", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert!(copied.unwrap().contains("UNTRUSTED TEXT"));
+    let copied = copied.unwrap();
+    assert!(copied.contains("UNTRUSTED TEXT"));
+    assert!(copied.contains("file:///secret"));
+    for mention in ["[@", "\u{200e}", "@/", "@~/", "@."] {
+        assert!(!copied.contains(mention), "{mention:?} in {copied}");
+    }
     assert!(notice(&panel, cx).contains("clipboard"));
 }
 

@@ -26,16 +26,17 @@ use gpui::{
     Focusable, IntoElement, ParentElement, Pixels, PromptLevel, Render, Styled, Subscription, Task,
     WeakEntity, Window, actions, px,
 };
+use markdown::Markdown;
 use project::Project;
 use settings::{DockSide, RegisterSetting, Settings};
-use task::{SpawnInTerminal, TaskId};
+use task::{ShellKind, SpawnInTerminal, TaskId};
 use ui::{
     Checkbox, IconButton, IconName, Label, LabelSize, ListItem, ToggleButtonGroup,
     ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
 };
 use ui_input::InputField;
 use workspace::{
-    Workspace,
+    Workspace, WorkspaceSettings,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
@@ -324,11 +325,12 @@ impl GithubIssuesPanel {
         self.runs_task = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some((fs, root, numbers))) = this.read_with(cx, |this, _| {
-                    let mut numbers = match &this.state {
+                    let mut numbers: Vec<u64> = match &this.state {
                         LoadState::Loaded(issues) => {
                             issues.iter().map(|issue| issue.number).collect()
                         }
-                        _ => Vec::new(),
+                        // Keeps the known records while the list reloads.
+                        _ => this.runs.keys().copied().collect(),
                     };
                     numbers.extend(this.open_issue.as_ref().map(|issue| issue.source.number));
                     Some((this.fs.clone(), this.root.clone()?, numbers))
@@ -367,6 +369,9 @@ impl GithubIssuesPanel {
         );
         let fs = self.fs.clone();
         let workspace = self.workspace.clone();
+        // The same condition as in `ui_prompt`, whose own prompts render Markdown.
+        let prompt_is_markdown = !WorkspaceSettings::get_global(cx).use_system_prompts
+            || cfg!(any(target_os = "linux", target_os = "freebsd"));
         cx.spawn_in(window, async move |this, cx| {
             let run = async {
                 let runner = runner?;
@@ -375,14 +380,27 @@ impl GithubIssuesPanel {
                     "The runner does not exist: {}",
                     runner.display()
                 );
+                let root = fs.canonicalize(&source.root).await?;
+                if let Some(record) = record_path(&root, source.number)
+                    && fs.metadata(&record).await?.is_some()
+                {
+                    bail!(
+                        "Issue #{} already has a run, so the runner would refuse a new one. Use \
+                         the runner's `retry` command, or delete the record {} and the branch \
+                         of that run.",
+                        source.number,
+                        record.display()
+                    );
+                }
                 let task = runner_task(&runner, &source)?;
                 let answer = cx.prompt(
                     PromptLevel::Warning,
                     &format!("Run issue #{} with an agent?", source.number),
-                    Some(&run_warning(&task, &source, &title)),
-                    &["Run", "Cancel"],
+                    Some(&run_warning(&task, &source, &title, prompt_is_markdown)),
+                    // The first answer is the default.
+                    &["Cancel", "Run"],
                 );
-                if answer.await != Ok(0) {
+                if answer.await != Ok(1) {
                     return Ok(());
                 }
                 // Not inside an update of this panel: revealing the terminal can update the dock
@@ -475,7 +493,8 @@ impl GithubIssuesPanel {
             | RunStatus::ImportFailed
             | RunStatus::PushFailed
             | RunStatus::PrFailed
-            | RunStatus::Error => Color::Error,
+            | RunStatus::Error
+            | RunStatus::Interrupted => Color::Error,
         };
         Some(
             h_flex()
@@ -743,6 +762,13 @@ impl GithubIssuesPanel {
 /// Reads a small file that others may control: it never follows a link, blocks on a pipe or reads
 /// more than `limit` bytes.
 async fn read_untrusted_file(fs: &dyn Fs, path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    if !fs.is_fake() {
+        return match open_regular_file(path)? {
+            Some(file) => read_limited(file, limit).map(Some),
+            None => Ok(None),
+        };
+    }
     let Some(metadata) = fs.metadata(path).await? else {
         return Ok(None);
     };
@@ -751,6 +777,28 @@ async fn read_untrusted_file(fs: &dyn Fs, path: &Path, limit: u64) -> Result<Opt
         "it must be a regular file"
     );
     read_limited(fs.open_sync(path).await?, limit).map(Some)
+}
+
+/// Checks the open file, so swapping the path in between changes nothing. `Fs` has no way to do
+/// this.
+#[cfg(unix)]
+fn open_regular_file(path: &Path) -> Result<Option<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            bail!("it must be a regular file")
+        }
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(file.metadata()?.is_file(), "it must be a regular file");
+    Ok(Some(file))
 }
 
 async fn load_repo_override(fs: &dyn Fs, root: &Path) -> Result<Option<RepoName>> {
@@ -812,26 +860,49 @@ fn runner_task(runner: &Path, source: &IssueSource) -> Result<SpawnInTerminal> {
     })
 }
 
-fn run_warning(task: &SpawnInTerminal, source: &IssueSource, title: &str) -> String {
+fn run_warning(
+    task: &SpawnInTerminal,
+    source: &IssueSource,
+    title: &str,
+    as_markdown: bool,
+) -> String {
+    // Hidden characters could reorder the text, and line breaks could fake lines of this prompt.
+    let clean = |text: &str| {
+        ExternalSourcePrompt::new(text)
+            .map(|text| text.into_string().replace('\n', " "))
+            .unwrap_or_default()
+    };
+    let quote = |text: &str| {
+        let text = clean(text);
+        ShellKind::Posix
+            .try_quote(&text)
+            .map(|quoted| quoted.into_owned())
+            .unwrap_or(text)
+    };
     let command = match &task.shell {
-        task::Shell::WithArguments { program, args, .. } => format!("{program} {}", args.join(" ")),
+        task::Shell::WithArguments { program, args, .. } => std::iter::once(program)
+            .chain(args)
+            .map(|part| quote(part))
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => String::new(),
     };
-    // Also removes characters that would reorder the text around them.
-    let title = ExternalSourcePrompt::new(title)
-        .map(|title| title.into_string().replace('\n', " "))
-        .unwrap_or_default();
-    format!(
+    let warning = format!(
         "Issue: \u{201c}{}\u{201d}\nRepository: {}\nFolder: {}\n\nThe agent works on its own from \
          the text of the issue and its comments, which anyone may have written. It costs money \
          and adds a branch to this repository.\n\n{command}",
-        util::truncate_and_trailoff(&title, 100),
+        util::truncate_and_trailoff(&clean(title), 100),
         source
             .repo
             .as_ref()
             .map_or("the GitHub repository of this folder", RepoName::as_str),
-        source.root.display(),
-    )
+        quote(&source.root.to_string_lossy()),
+    );
+    if as_markdown {
+        Markdown::escape(&warning).into_owned()
+    } else {
+        warning
+    }
 }
 
 async fn fetch_with_gh(query: IssueQuery) -> Result<Vec<Issue>> {

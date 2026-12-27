@@ -81,6 +81,7 @@ pub(crate) enum RunStatus {
     PushFailed,
     PrFailed,
     Error,
+    Interrupted,
     #[serde(other)]
     Unknown,
 }
@@ -100,6 +101,7 @@ impl RunStatus {
             Self::PushFailed => "Push failed",
             Self::PrFailed => "PR failed",
             Self::Error => "Run failed",
+            Self::Interrupted => "Run interrupted",
             Self::Unknown => "Run record not readable",
         }
     }
@@ -220,6 +222,7 @@ mod tests {
             "push_failed",
             "pr_failed",
             "error",
+            "interrupted",
         ] {
             let record = parse_run_record(
                 format!(r#"{{"issue": 7, "status": "{status}", "title": "x"}}"#).as_bytes(),
