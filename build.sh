@@ -22,7 +22,8 @@ fi
   cargo --version
 
   echo "==> Building benchpress and cli (release)"
-  cargo build --release --locked --bin benchpress --bin cli
+  cargo build --release --locked -p zed --bin benchpress
+  cargo build --release --locked -p cli --bin cli
 
   cp target/release/benchpress "$OUTPUT_DIR/bin/benchpress"
   cp target/release/cli "$OUTPUT_DIR/bin/cli"
