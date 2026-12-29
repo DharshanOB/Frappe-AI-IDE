@@ -873,47 +873,52 @@ impl FrappeStudioDashboard {
             .into_any_element()
     }
 
+    fn render_drawer_frame(
+        &self,
+        title: &str,
+        body: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .p_3()
+            .gap_2p5()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().colors().border_focused)
+            .bg(cx.theme().colors().elevated_surface_background)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(title.to_string())
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("close-drawer", "Close")
+                                .style(ButtonStyle::Subtle)
+                                .size(ButtonSize::Compact)
+                                .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
+                        ),
+                    ),
+            )
+            .child(body.w_full().min_w_0())
+            .into_any_element()
+    }
+
     fn render_drawer(
         &self,
         bench: Option<&BenchInfo>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let drawer_frame = |title: &str, body: gpui::Div| {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .p_3()
-                .gap_2p5()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().colors().border_focused)
-                .bg(cx.theme().colors().elevated_surface_background)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Label::new(title.to_string())
-                                    .weight(gpui::FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            ),
-                        )
-                        .child(
-                            div().flex_shrink_0().child(
-                                Button::new("close-drawer", "Close")
-                                    .style(ButtonStyle::Subtle)
-                                    .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
-                            ),
-                        ),
-                )
-                .child(body.w_full().min_w_0())
-                .into_any_element()
-        };
-
         match &self.active_drawer {
             ActiveDrawer::None => None,
             ActiveDrawer::NewBench => {
@@ -926,79 +931,77 @@ impl FrappeStudioDashboard {
                     "Select parent directory for new bench",
                     cx,
                 );
-                Some(drawer_frame(
-                    "Create New Frappe Bench",
-                    v_flex()
-                        .gap_2p5()
-                        .child(div().w_full().min_w_0().child(self.inputs.new_bench_name.clone()))
-                        .child(parent_picker)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.new_bench_branch.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.new_bench_python.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.new_bench_node.clone()),
-                                ),
-                        )
-                        .child(
-                            Checkbox::new(
-                                "new-bench-skip-assets",
-                                if skip_assets {
-                                    ToggleState::Selected
-                                } else {
-                                    ToggleState::Unselected
-                                },
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(div().w_full().min_w_0().child(self.inputs.new_bench_name.clone()))
+                    .child(parent_picker)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.new_bench_branch.clone()),
                             )
-                            .label("Skip asset build (--skip-assets)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.new_bench_skip_assets = !this.new_bench_skip_assets;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-new-bench", "Create Bench")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let input = CreateBenchInput {
-                                            name: this.inputs.new_bench_name.read(cx).text(cx),
-                                            parent_dir: PathBuf::from(
-                                                this.inputs.new_bench_parent.read(cx).text(cx).trim(),
-                                            ),
-                                            branch: this.inputs.new_bench_branch.read(cx).text(cx),
-                                            python_version: non_empty(
-                                                this.inputs.new_bench_python.read(cx).text(cx),
-                                            ),
-                                            node_version: non_empty(
-                                                this.inputs.new_bench_node.read(cx).text(cx),
-                                            ),
-                                            skip_assets: this.new_bench_skip_assets,
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.create_new_bench(input, cx);
-                                        });
-                                    })),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.new_bench_python.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.new_bench_node.clone()),
                             ),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "new-bench-skip-assets",
+                            if skip_assets {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label("Skip asset build (--skip-assets)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.new_bench_skip_assets = !this.new_bench_skip_assets;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-new-bench", "Create Bench")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let input = CreateBenchInput {
+                                        name: this.inputs.new_bench_name.read(cx).text(cx),
+                                        parent_dir: PathBuf::from(
+                                            this.inputs.new_bench_parent.read(cx).text(cx).trim(),
+                                        ),
+                                        branch: this.inputs.new_bench_branch.read(cx).text(cx),
+                                        python_version: non_empty(
+                                            this.inputs.new_bench_python.read(cx).text(cx),
+                                        ),
+                                        node_version: non_empty(
+                                            this.inputs.new_bench_node.read(cx).text(cx),
+                                        ),
+                                        skip_assets: this.new_bench_skip_assets,
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.create_new_bench(input, cx);
+                                    });
+                                })),
                         ),
-                ))
+                    );
+                Some(self.render_drawer_frame("Create New Frappe Bench", body, cx))
             }
             ActiveDrawer::AddExistingBench => {
                 let bench_picker = self.render_path_picker_row(
@@ -1009,173 +1012,167 @@ impl FrappeStudioDashboard {
                     "Select existing Frappe bench directory",
                     cx,
                 );
-                Some(drawer_frame(
-                    "Register Existing Bench",
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            div().w_full().min_w_0().child(
-                                Label::new("Existing benches are never mutated on registration.")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                        )
-                        .child(bench_picker)
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-existing-bench", "Add Bench")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let path =
-                                            this.inputs.existing_bench_path.read(cx).text(cx);
-                                        this.close_drawer(cx);
-                                        this.store.update(cx, |store, cx| {
-                                            store.add_manual_bench(path, cx);
-                                        });
-                                    })),
-                            ),
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        div().w_full().min_w_0().child(
+                            Label::new("Existing benches are never mutated on registration.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
                         ),
-                ))
+                    )
+                    .child(bench_picker)
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-existing-bench", "Add Bench")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let path =
+                                        this.inputs.existing_bench_path.read(cx).text(cx);
+                                    this.close_drawer(cx);
+                                    this.store.update(cx, |store, cx| {
+                                        store.add_manual_bench(path, cx);
+                                    });
+                                })),
+                        ),
+                    );
+                Some(self.render_drawer_frame("Register Existing Bench", body, cx))
             }
             ActiveDrawer::DbCredentials => {
                 let has_saved = self.store.read(cx).has_saved_db_password;
-                Some(drawer_frame(
-                    "MariaDB Root Credentials",
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            div().w_full().min_w_0().child(
-                                Label::new(if has_saved {
-                                    "A MariaDB root password is saved in the system keychain. Enter a new one to update it."
-                                } else {
-                                    "Stored securely in your system keychain via Benchpress credentials provider."
-                                })
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                            ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.db_username.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.db_password.clone()),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    Button::new("save-db-creds", "Save Password")
-                                        .style(ButtonStyle::Filled)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let user = non_empty(
-                                                this.inputs.db_username.read(cx).text(cx),
-                                            );
-                                            let pass = this.inputs.db_password.read(cx).text(cx);
-                                            this.inputs.db_password.update(cx, |field, cx| {
-                                                field.clear(window, cx);
-                                            });
-                                            this.close_drawer(cx);
-                                            this.store.update(cx, |store, cx| {
-                                                store.save_db_password(user, pass, cx);
-                                            });
-                                        })),
-                                )
-                                .when(has_saved, |row| {
-                                    row.child(
-                                        Button::new("clear-db-creds", "Clear Saved")
-                                            .style(ButtonStyle::Subtle)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.close_drawer(cx);
-                                                this.store.update(cx, |store, cx| {
-                                                    store.clear_db_password(cx);
-                                                });
-                                            })),
-                                    )
-                                }),
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        div().w_full().min_w_0().child(
+                            Label::new(if has_saved {
+                                "A MariaDB root password is saved in the system keychain. Enter a new one to update it."
+                            } else {
+                                "Stored securely in your system keychain via Benchpress credentials provider."
+                            })
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
                         ),
-                ))
-            }
-            ActiveDrawer::NewSite => {
-                let bench_path = bench?.realpath.clone();
-                Some(drawer_frame(
-                    "Create New Site",
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            div().w_full().min_w_0().child(
-                                Label::new("Use `*.localhost` (e.g. demo.localhost) for zero /etc/hosts setup. developer_mode is enabled automatically.")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.db_username.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.db_password.clone()),
                             ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.site_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.site_admin_password.clone()),
-                                ),
-                        )
-                        .child(div().w_full().min_w_0().child(self.inputs.site_install_apps.clone()))
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-new-site", "Create Site")
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("save-db-creds", "Save Password")
                                     .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let install_apps: Vec<String> = this
-                                            .inputs
-                                            .site_install_apps
-                                            .read(cx)
-                                            .text(cx)
-                                            .split(',')
-                                            .map(str::trim)
-                                            .filter(|item| !item.is_empty())
-                                            .map(str::to_string)
-                                            .collect();
-                                        let input = CreateSiteInput {
-                                            site_name: this.inputs.site_name.read(cx).text(cx),
-                                            admin_password: this
-                                                .inputs
-                                                .site_admin_password
-                                                .read(cx)
-                                                .text(cx),
-                                            install_apps,
-                                        };
-                                        this.inputs.site_admin_password.update(cx, |field, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let user = non_empty(
+                                            this.inputs.db_username.read(cx).text(cx),
+                                        );
+                                        let pass = this.inputs.db_password.read(cx).text(cx);
+                                        this.inputs.db_password.update(cx, |field, cx| {
                                             field.clear(window, cx);
                                         });
                                         this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
                                         this.store.update(cx, |store, cx| {
-                                            store.create_site_action(bench_path.clone(), input, cx);
+                                            store.save_db_password(user, pass, cx);
                                         });
                                     })),
-                            ),
+                            )
+                            .when(has_saved, |row| {
+                                row.child(
+                                    Button::new("clear-db-creds", "Clear Saved")
+                                        .style(ButtonStyle::Subtle)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_drawer(cx);
+                                            this.store.update(cx, |store, cx| {
+                                                store.clear_db_password(cx);
+                                            });
+                                        })),
+                                )
+                            }),
+                    );
+                Some(self.render_drawer_frame("MariaDB Root Credentials", body, cx))
+            }
+            ActiveDrawer::NewSite => {
+                let bench_path = bench?.realpath.clone();
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        div().w_full().min_w_0().child(
+                            Label::new("Use `*.localhost` (e.g. demo.localhost) for zero /etc/hosts setup. developer_mode is enabled automatically.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
                         ),
-                ))
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.site_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.site_admin_password.clone()),
+                            ),
+                    )
+                    .child(div().w_full().min_w_0().child(self.inputs.site_install_apps.clone()))
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-new-site", "Create Site")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let install_apps: Vec<String> = this
+                                        .inputs
+                                        .site_install_apps
+                                        .read(cx)
+                                        .text(cx)
+                                        .split(',')
+                                        .map(str::trim)
+                                        .filter(|item| !item.is_empty())
+                                        .map(str::to_string)
+                                        .collect();
+                                    let input = CreateSiteInput {
+                                        site_name: this.inputs.site_name.read(cx).text(cx),
+                                        admin_password: this
+                                            .inputs
+                                            .site_admin_password
+                                            .read(cx)
+                                            .text(cx),
+                                        install_apps,
+                                    };
+                                    this.inputs.site_admin_password.update(cx, |field, cx| {
+                                        field.clear(window, cx);
+                                    });
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.create_site_action(bench_path.clone(), input, cx);
+                                    });
+                                })),
+                        ),
+                    );
+                Some(self.render_drawer_frame("Create New Site", body, cx))
             }
             ActiveDrawer::RestoreSite { site_name } => {
                 let bench_path = bench?.realpath.clone();
@@ -1204,49 +1201,48 @@ impl FrappeStudioDashboard {
                     "Select private files archive (.tar)",
                     cx,
                 );
-                Some(drawer_frame(
-                    &format!("Restore Site: {site_name}"),
-                    v_flex()
-                        .gap_2p5()
-                        .child(db_picker)
-                        .child(public_picker)
-                        .child(private_picker)
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-restore-site", "Restore Database & Files")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let input = RestoreSiteInput {
-                                            site_name: site_name.clone(),
-                                            db_backup_path: PathBuf::from(
-                                                this.inputs
-                                                    .restore_db_path
-                                                    .read(cx)
-                                                    .text(cx)
-                                                    .trim(),
-                                            ),
-                                            public_files_path: non_empty(
-                                                this.inputs.restore_public_files.read(cx).text(cx),
-                                            )
-                                            .map(PathBuf::from),
-                                            private_files_path: non_empty(
-                                                this.inputs.restore_private_files.read(cx).text(cx),
-                                            )
-                                            .map(PathBuf::from),
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.restore_site_action(
-                                                bench_path.clone(),
-                                                input,
-                                                cx,
-                                            );
-                                        });
-                                    })),
-                            ),
+                let title = format!("Restore Site: {site_name}");
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(db_picker)
+                    .child(public_picker)
+                    .child(private_picker)
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-restore-site", "Restore Database & Files")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let input = RestoreSiteInput {
+                                        site_name: site_name.clone(),
+                                        db_backup_path: PathBuf::from(
+                                            this.inputs
+                                                .restore_db_path
+                                                .read(cx)
+                                                .text(cx)
+                                                .trim(),
+                                        ),
+                                        public_files_path: non_empty(
+                                            this.inputs.restore_public_files.read(cx).text(cx),
+                                        )
+                                        .map(PathBuf::from),
+                                        private_files_path: non_empty(
+                                            this.inputs.restore_private_files.read(cx).text(cx),
+                                        )
+                                        .map(PathBuf::from),
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.restore_site_action(
+                                            bench_path.clone(),
+                                            input,
+                                            cx,
+                                        );
+                                    });
+                                })),
                         ),
-                ))
+                    );
+                Some(self.render_drawer_frame(&title, body, cx))
             }
             ActiveDrawer::DropSite { site_name } => {
                 let bench_path = bench?.realpath.clone();
@@ -1254,236 +1250,232 @@ impl FrappeStudioDashboard {
                 let backup_before_drop = self.drop_backup_before_drop;
                 let confirmed =
                     self.inputs.drop_confirm.read(cx).text(cx).trim() == site_name.as_str();
-                Some(drawer_frame(
-                    &format!("Drop Site: {site_name}"),
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            div().w_full().min_w_0().child(
-                                Label::new(format!(
-                                    "This permanently deletes site `{site_name}` and its MariaDB database. Type `{site_name}` below to confirm."
-                                ))
+                let title = format!("Drop Site: {site_name}");
+                let warning_text = format!(
+                    "This permanently deletes site `{site_name}` and its MariaDB database. Type `{site_name}` below to confirm."
+                );
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        div().w_full().min_w_0().child(
+                            Label::new(warning_text)
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
-                            ),
-                        )
-                        .child(div().w_full().min_w_0().child(self.inputs.drop_confirm.clone()))
-                        .child(
-                            Checkbox::new(
-                                "drop-backup-checkbox",
-                                if backup_before_drop {
-                                    ToggleState::Selected
-                                } else {
-                                    ToggleState::Unselected
-                                },
-                            )
-                            .label("Create backup before dropping")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.drop_backup_before_drop = !this.drop_backup_before_drop;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-drop-site", "Drop Site Permanently")
-                                    .style(ButtonStyle::Filled)
-                                    .disabled(!confirmed)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let input = DropSiteInput {
-                                            site_name: site_name.clone(),
-                                            backup_before_drop: this.drop_backup_before_drop,
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.drop_site_action(bench_path.clone(), input, cx);
-                                        });
-                                    })),
-                            ),
                         ),
-                ))
+                    )
+                    .child(div().w_full().min_w_0().child(self.inputs.drop_confirm.clone()))
+                    .child(
+                        Checkbox::new(
+                            "drop-backup-checkbox",
+                            if backup_before_drop {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label("Create backup before dropping")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.drop_backup_before_drop = !this.drop_backup_before_drop;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-drop-site", "Drop Site Permanently")
+                                .style(ButtonStyle::Filled)
+                                .disabled(!confirmed)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let input = DropSiteInput {
+                                        site_name: site_name.clone(),
+                                        backup_before_drop: this.drop_backup_before_drop,
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.drop_site_action(bench_path.clone(), input, cx);
+                                    });
+                                })),
+                        ),
+                    );
+                Some(self.render_drawer_frame(&title, body, cx))
             }
             ActiveDrawer::CreateApp => {
                 let bench_path = bench?.realpath.clone();
                 let git_repo = self.create_app_git_repo;
                 let gh_workflow = self.create_app_github_workflow;
-                Some(drawer_frame(
-                    "Create Custom Frappe App",
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.app_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.app_title.clone()),
-                                ),
-                        )
-                        .child(div().w_full().min_w_0().child(self.inputs.app_description.clone()))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.app_publisher.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.))
-                                        .child(self.inputs.app_email.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(140.))
-                                        .child(self.inputs.app_license.clone()),
-                                ),
-                        )
-                        .child(div().w_full().min_w_0().child(self.inputs.app_target_site.clone()))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_3()
-                                .child(
-                                    Checkbox::new(
-                                        "create-app-git",
-                                        if git_repo {
-                                            ToggleState::Selected
-                                        } else {
-                                            ToggleState::Unselected
-                                        },
-                                    )
-                                    .label("Initialize Git repo")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.create_app_git_repo = !this.create_app_git_repo;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    Checkbox::new(
-                                        "create-app-ci",
-                                        if gh_workflow {
-                                            ToggleState::Selected
-                                        } else {
-                                            ToggleState::Unselected
-                                        },
-                                    )
-                                    .label("Include GitHub Actions workflow")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.create_app_github_workflow =
-                                            !this.create_app_github_workflow;
-                                        cx.notify();
-                                    })),
-                                ),
-                        )
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-create-app", "Create App")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let input = CreateAppInput {
-                                            app_name: this.inputs.app_name.read(cx).text(cx),
-                                            app_title: this.inputs.app_title.read(cx).text(cx),
-                                            app_description: this
-                                                .inputs
-                                                .app_description
-                                                .read(cx)
-                                                .text(cx),
-                                            app_publisher: this
-                                                .inputs
-                                                .app_publisher
-                                                .read(cx)
-                                                .text(cx),
-                                            app_email: this.inputs.app_email.read(cx).text(cx),
-                                            app_license: this.inputs.app_license.read(cx).text(cx),
-                                            create_git_repo: this.create_app_git_repo,
-                                            create_github_workflow: this.create_app_github_workflow,
-                                            target_site: non_empty(
-                                                this.inputs.app_target_site.read(cx).text(cx),
-                                            ),
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.create_app_action(bench_path.clone(), input, cx);
-                                        });
-                                    })),
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.app_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.app_title.clone()),
                             ),
+                    )
+                    .child(div().w_full().min_w_0().child(self.inputs.app_description.clone()))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.app_publisher.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(self.inputs.app_email.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(140.))
+                                    .child(self.inputs.app_license.clone()),
+                            ),
+                    )
+                    .child(div().w_full().min_w_0().child(self.inputs.app_target_site.clone()))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                Checkbox::new(
+                                    "create-app-git",
+                                    if git_repo {
+                                        ToggleState::Selected
+                                    } else {
+                                        ToggleState::Unselected
+                                    },
+                                )
+                                .label("Initialize Git repo")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.create_app_git_repo = !this.create_app_git_repo;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                Checkbox::new(
+                                    "create-app-ci",
+                                    if gh_workflow {
+                                        ToggleState::Selected
+                                    } else {
+                                        ToggleState::Unselected
+                                    },
+                                )
+                                .label("Include GitHub Actions workflow")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.create_app_github_workflow =
+                                        !this.create_app_github_workflow;
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-create-app", "Create App")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let input = CreateAppInput {
+                                        app_name: this.inputs.app_name.read(cx).text(cx),
+                                        app_title: this.inputs.app_title.read(cx).text(cx),
+                                        app_description: this
+                                            .inputs
+                                            .app_description
+                                            .read(cx)
+                                            .text(cx),
+                                        app_publisher: this
+                                            .inputs
+                                            .app_publisher
+                                            .read(cx)
+                                            .text(cx),
+                                        app_email: this.inputs.app_email.read(cx).text(cx),
+                                        app_license: this.inputs.app_license.read(cx).text(cx),
+                                        create_git_repo: this.create_app_git_repo,
+                                        create_github_workflow: this.create_app_github_workflow,
+                                        target_site: non_empty(
+                                            this.inputs.app_target_site.read(cx).text(cx),
+                                        ),
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.create_app_action(bench_path.clone(), input, cx);
+                                    });
+                                })),
                         ),
-                ))
+                    );
+                Some(self.render_drawer_frame("Create Custom Frappe App", body, cx))
             }
             ActiveDrawer::GetApp => {
                 let bench_path = bench?.realpath.clone();
                 let default_branch = bench.and_then(|b| b.frappe_branch.clone());
-                Some(drawer_frame(
-                    "Get Existing App",
-                    v_flex()
-                        .gap_2p5()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(APP_PRESETS.iter().map(|preset| {
-                                    let repo = preset.repo_url;
-                                    let branch_hint = default_branch.clone();
-                                    Button::new(
-                                        SharedString::from(format!("preset-{}", preset.name)),
-                                        preset.label,
-                                    )
-                                    .style(ButtonStyle::Subtle)
-                                    .size(ButtonSize::Compact)
-                                    .tooltip(Tooltip::text(preset.description))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.inputs.get_app_source.update(cx, |field, cx| {
-                                            field.set_text(repo, window, cx);
+                let body = v_flex()
+                    .gap_2p5()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(APP_PRESETS.iter().map(|preset| {
+                                let repo = preset.repo_url;
+                                let branch_hint = default_branch.clone();
+                                Button::new(
+                                    SharedString::from(format!("preset-{}", preset.name)),
+                                    preset.label,
+                                )
+                                .style(ButtonStyle::Subtle)
+                                .size(ButtonSize::Compact)
+                                .tooltip(Tooltip::text(preset.description))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.inputs.get_app_source.update(cx, |field, cx| {
+                                        field.set_text(repo, window, cx);
+                                    });
+                                    if let Some(branch) = &branch_hint {
+                                        this.inputs.get_app_branch.update(cx, |field, cx| {
+                                            field.set_text(branch, window, cx);
                                         });
-                                        if let Some(branch) = &branch_hint {
-                                            this.inputs.get_app_branch.update(cx, |field, cx| {
-                                                field.set_text(branch, window, cx);
-                                            });
-                                        }
-                                    }))
+                                    }
+                                }))
+                            })),
+                    )
+                    .child(div().w_full().min_w_0().child(self.inputs.get_app_source.clone()))
+                    .child(div().w_full().min_w_0().child(self.inputs.get_app_branch.clone()))
+                    .child(
+                        h_flex().gap_2().child(
+                            Button::new("submit-get-app", "Fetch App")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let input = GetAppInput {
+                                        source: this.inputs.get_app_source.read(cx).text(cx),
+                                        branch: non_empty(
+                                            this.inputs.get_app_branch.read(cx).text(cx),
+                                        ),
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.get_app_action(bench_path.clone(), input, cx);
+                                    });
                                 })),
-                        )
-                        .child(div().w_full().min_w_0().child(self.inputs.get_app_source.clone()))
-                        .child(div().w_full().min_w_0().child(self.inputs.get_app_branch.clone()))
-                        .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-get-app", "Fetch App")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let input = GetAppInput {
-                                            source: this.inputs.get_app_source.read(cx).text(cx),
-                                            branch: non_empty(
-                                                this.inputs.get_app_branch.read(cx).text(cx),
-                                            ),
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.get_app_action(bench_path.clone(), input, cx);
-                                        });
-                                    })),
-                            ),
                         ),
-                ))
+                    );
+                Some(self.render_drawer_frame("Get Existing App", body, cx))
             }
         }
     }
