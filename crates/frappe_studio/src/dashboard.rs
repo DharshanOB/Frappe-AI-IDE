@@ -422,6 +422,20 @@ impl FrappeStudioDashboard {
         let is_loading = store.is_loading;
         let is_refreshing_health = store.is_refreshing_health;
         let db_auth_summary = store.db_auth_summary(cx);
+        let (db_badge_text, db_badge_color) = if db_auth_summary.starts_with("socket") {
+            ("socket", Color::Muted)
+        } else if db_auth_summary.contains("saved") {
+            ("saved", Color::Success)
+        } else {
+            ("not set", Color::Muted)
+        };
+        let db_icon_color = if db_badge_color == Color::Success {
+            Color::Success
+        } else {
+            Color::Muted
+        };
+        let is_comfortable = self.density == UiDensity::Comfortable;
+        let is_compact = self.density == UiDensity::Compact;
 
         v_flex()
             .w(px(276.))
@@ -563,47 +577,135 @@ impl FrappeStudioDashboard {
                     .w_full()
                     .min_w_0()
                     .gap_1()
-                    .pt_2()
+                    .pt_2p5()
                     .border_t_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
-                        Button::new("rail-new-bench", "New Bench")
-                            .style(ButtonStyle::Filled)
-                            .full_width()
-                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                        h_flex()
+                            .id("rail-new-bench")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(cx.theme().colors().border)
+                            .bg(cx.theme().colors().element_background)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().element_hover))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_drawer(ActiveDrawer::NewBench, window, cx);
-                            })),
+                            }))
+                            .child(
+                                h_flex()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Plus)
+                                            .size(IconSize::Small)
+                                            .color(Color::Accent),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    Label::new("New Bench")
+                                        .size(LabelSize::Small)
+                                        .weight(gpui::FontWeight::MEDIUM)
+                                        .truncate(),
+                                ),
+                            ),
                     )
                     .child(
-                        Button::new("rail-add-existing", "Add Existing Bench…")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .full_width()
-                            .start_icon(Icon::new(IconName::Folder).size(IconSize::XSmall))
+                        h_flex()
+                            .id("rail-add-existing")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().element_hover))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pick_and_add_existing_bench(window, cx);
-                            })),
+                            }))
+                            .child(
+                                h_flex()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Folder)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    Label::new("Add Existing Bench…")
+                                        .size(LabelSize::Small)
+                                        .truncate(),
+                                ),
+                            ),
                     )
                     .child(
-                        Button::new(
-                            "rail-db-credentials",
-                            format!("DB Credentials · {db_auth_summary}"),
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .full_width()
-                        .truncate(true)
-                        .start_icon(Icon::new(IconName::Lock).size(IconSize::XSmall))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_drawer(ActiveDrawer::DbCredentials, window, cx);
-                        })),
+                        h_flex()
+                            .id("rail-db-credentials")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            .tooltip(Tooltip::text(format!("MariaDB auth: {db_auth_summary}")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_drawer(ActiveDrawer::DbCredentials, window, cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Lock)
+                                            .size(IconSize::XSmall)
+                                            .color(db_icon_color),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    Label::new("DB Credentials")
+                                        .size(LabelSize::Small)
+                                        .truncate(),
+                                ),
+                            )
+                            .child(pill(db_badge_text, db_badge_color, cx)),
                     )
                     .child(
-                        Button::new("rail-attach-mcp", "Attach MCP Server")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .full_width()
+                        h_flex()
+                            .id("rail-attach-mcp")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().element_hover))
                             .tooltip(Tooltip::text(
                                 "Register `frappe-studio-mcp` in Benchpress context_servers for Antigravity and Claude",
                             ))
@@ -611,45 +713,131 @@ impl FrappeStudioDashboard {
                                 this.store.update(cx, |store, cx| {
                                     store.register_mcp_server(cx);
                                 });
-                            })),
+                            }))
+                            .child(
+                                h_flex()
+                                    .w(px(16.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Link)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    Label::new("Attach MCP Server")
+                                        .size(LabelSize::Small)
+                                        .truncate(),
+                                ),
+                            ),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .pt_1()
-                            .child(
-                                div().flex_1().child(
-                                    Button::new("density-comfortable", "Comfortable")
-                                        .style(if self.density == UiDensity::Comfortable {
-                                            ButtonStyle::Filled
+                        div().w_full().pt_1().child(
+                            h_flex()
+                                .w_full()
+                                .p_0p5()
+                                .gap_0p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().colors().border_variant)
+                                .bg(cx.theme().colors().surface_background)
+                                .child(
+                                    h_flex()
+                                        .id("density-comfortable")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .justify_center()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(if is_comfortable {
+                                            cx.theme().colors().border
                                         } else {
-                                            ButtonStyle::Subtle
+                                            gpui::transparent_black()
                                         })
-                                        .size(ButtonSize::Compact)
-                                        .full_width()
+                                        .bg(if is_comfortable {
+                                            cx.theme().colors().element_selected
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .cursor_pointer()
+                                        .when(!is_comfortable, |el| {
+                                            el.hover(|style| {
+                                                style.bg(cx.theme().colors().element_hover)
+                                            })
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.density = UiDensity::Comfortable;
                                             cx.notify();
-                                        })),
-                                ),
-                            )
-                            .child(
-                                div().flex_1().child(
-                                    Button::new("density-compact", "Compact")
-                                        .style(if self.density == UiDensity::Compact {
-                                            ButtonStyle::Filled
+                                        }))
+                                        .child(
+                                            Label::new("Comfortable")
+                                                .size(LabelSize::XSmall)
+                                                .weight(if is_comfortable {
+                                                    gpui::FontWeight::MEDIUM
+                                                } else {
+                                                    gpui::FontWeight::NORMAL
+                                                })
+                                                .color(if is_comfortable {
+                                                    Color::Default
+                                                } else {
+                                                    Color::Muted
+                                                })
+                                                .truncate(),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("density-compact")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .justify_center()
+                                        .items_center()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(if is_compact {
+                                            cx.theme().colors().border
                                         } else {
-                                            ButtonStyle::Subtle
+                                            gpui::transparent_black()
                                         })
-                                        .size(ButtonSize::Compact)
-                                        .full_width()
+                                        .bg(if is_compact {
+                                            cx.theme().colors().element_selected
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .cursor_pointer()
+                                        .when(!is_compact, |el| {
+                                            el.hover(|style| {
+                                                style.bg(cx.theme().colors().element_hover)
+                                            })
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.density = UiDensity::Compact;
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .child(
+                                            Label::new("Compact")
+                                                .size(LabelSize::XSmall)
+                                                .weight(if is_compact {
+                                                    gpui::FontWeight::MEDIUM
+                                                } else {
+                                                    gpui::FontWeight::NORMAL
+                                                })
+                                                .color(if is_compact {
+                                                    Color::Default
+                                                } else {
+                                                    Color::Muted
+                                                })
+                                                .truncate(),
+                                        ),
                                 ),
-                            ),
+                        ),
                     ),
             )
     }
