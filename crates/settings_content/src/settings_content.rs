@@ -443,6 +443,8 @@ pub struct SettingsContent {
 
     pub github_issues_panel: Option<GithubIssuesPanelSettingsContent>,
 
+    pub frappe_studio: Option<FrappeStudioSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -576,7 +578,7 @@ impl SettingsContent {
 fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
-        call_hierarchy, command_palette, file_finder, git_panel, git_graph, github_issues_panel, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
+        call_hierarchy, command_palette, file_finder, frappe_studio, git_panel, git_graph, github_issues_panel, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
@@ -1498,6 +1500,45 @@ pub struct GithubIssuesPanelSettingsContent {
     ///
     /// Default: null
     pub tooling: Option<String>,
+}
+
+#[derive(
+    Clone, Copy, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FrappeStudioMariadbAuthMode {
+    #[default]
+    Password,
+    Socket,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct FrappeStudioSettingsContent {
+    /// The dock side for the Frappe Studio panel.
+    ///
+    /// Default: left
+    pub dock: Option<DockSide>,
+    /// Parent directories scanned for Frappe benches.
+    ///
+    /// Default: ["~/frappe-benches"]
+    pub scan_roots: Option<Vec<String>>,
+    /// Manually registered bench directories outside scan roots.
+    ///
+    /// Default: []
+    pub manual_benches: Option<Vec<String>>,
+    /// MariaDB authentication strategy for creating, restoring, or dropping sites.
+    ///
+    /// Default: password
+    pub mariadb_auth_mode: Option<FrappeStudioMariadbAuthMode>,
+    /// Optional MariaDB root username override (defaults to `root` when omitted).
+    ///
+    /// Default: null
+    pub mariadb_root_username: Option<String>,
+    /// Per-bench Node.js version overrides (bench realpath -> fnm version string, e.g. "20" or "24").
+    ///
+    /// Default: {}
+    pub node_overrides: Option<HashMap<String, String>>,
 }
 
 #[derive(

@@ -1,0 +1,146 @@
+use std::fs;
+use std::path::Path;
+
+use fs::FakeFs;
+use gpui::{AppContext as _, Entity, TestAppContext};
+use project::Project;
+use settings::{Settings as _, SettingsStore};
+use workspace::{Workspace, dock::Panel as _};
+
+use crate::{
+    FrappeStudioDashboard, FrappeStudioPanel, FrappeStudioSettings, StudioStore,
+    dashboard::DashboardTab, open_dashboard,
+};
+
+fn init_test(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        crate::init(cx);
+    });
+}
+
+fn create_fixture_bench(root: &Path, name: &str) -> std::path::PathBuf {
+    let bench = root.join(name);
+    fs::create_dir_all(bench.join("sites/demo.localhost")).unwrap();
+    fs::create_dir_all(bench.join("apps/frappe/frappe")).unwrap();
+    fs::create_dir_all(bench.join("apps/frappe/.git")).unwrap();
+    fs::create_dir_all(bench.join("env/bin")).unwrap();
+    fs::write(bench.join("env/bin/python"), "").unwrap();
+    fs::write(
+        bench.join("apps/frappe/.git/HEAD"),
+        "ref: refs/heads/version-16\n",
+    )
+    .unwrap();
+    fs::write(
+        bench.join("apps/frappe/frappe/__init__.py"),
+        "__version__ = '16.1.0'\n",
+    )
+    .unwrap();
+    fs::write(bench.join("sites/apps.txt"), "frappe\n").unwrap();
+    fs::write(
+        bench.join("sites/common_site_config.json"),
+        r#"{"webserver_port": 8005, "socketio_port": 9005, "redis_queue": "redis://127.0.0.1:11005", "redis_cache": "redis://127.0.0.1:13005", "dns_multitenant": true}"#,
+    )
+    .unwrap();
+    fs::write(
+        bench.join("sites/demo.localhost/site_config.json"),
+        r#"{"developer_mode": 1}"#,
+    )
+    .unwrap();
+    fs::write(
+        bench.join("Procfile"),
+        "redis_cache: redis-server config/redis_cache.conf\nweb: bench serve --port 8005\n",
+    )
+    .unwrap();
+    bench
+}
+
+#[gpui::test]
+async fn panel_discovers_benches_and_opens_dashboard(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let temp = tempfile::tempdir().unwrap();
+    let bench_path = create_fixture_bench(temp.path(), "erp-bench");
+    let data_dir = temp.path().join("studio-data");
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(
+                    &serde_json::json!({
+                        "frappe_studio": {
+                            "scan_roots": [temp.path().to_string_lossy()]
+                        }
+                    })
+                    .to_string(),
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+
+    let fake_fs = FakeFs::new(cx.executor());
+    let project = Project::test(fake_fs, [], cx).await;
+    let mut created_workspace: Option<Entity<Workspace>> = None;
+    let mut created_store: Option<Entity<StudioStore>> = None;
+
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_new(project.clone(), window, cx));
+        let store = cx.new(|cx| StudioStore::new(project.clone(), Some(data_dir.clone()), cx));
+        created_workspace = Some(workspace.clone());
+        created_store = Some(store.clone());
+        FrappeStudioPanel::new(workspace.downgrade(), store, window, cx)
+    });
+
+    let workspace = created_workspace.unwrap();
+    let store = created_store.unwrap();
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_active(true, window, cx);
+    });
+    cx.run_until_parked();
+
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.benches.len(), 1);
+        assert_eq!(store.benches[0].name, "erp-bench");
+        assert_eq!(store.benches[0].sites.len(), 1);
+        assert_eq!(store.benches[0].sites[0].name, "demo.localhost");
+        assert!(store.health.is_some());
+    });
+
+    let dashboard: Entity<FrappeStudioDashboard> = workspace.update_in(cx, |workspace, window, cx| {
+        open_dashboard(workspace, store.clone(), Some(bench_path.clone()), window, cx)
+    });
+    cx.run_until_parked();
+
+    dashboard.update(cx, |dashboard, cx| {
+        assert_eq!(dashboard.active_tab(), DashboardTab::Sites);
+        dashboard.set_active_tab(DashboardTab::Config, cx);
+        assert_eq!(dashboard.active_tab(), DashboardTab::Config);
+    });
+
+    store.update(cx, |store, cx| {
+        store.setup_debugger_action(bench_path.clone(), cx);
+    });
+    cx.run_until_parked();
+
+    let debug_json = bench_path.join(".zed/debug.json");
+    assert!(debug_json.is_file(), "expected .zed/debug.json to be written");
+    let debug_content = fs::read_to_string(&debug_json).unwrap();
+    assert!(debug_content.contains("Frappe: Debug erp-bench"));
+    assert!(debug_content.contains("8005"));
+}
+
+#[gpui::test]
+async fn settings_reads_defaults_and_overrides(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        let defaults = FrappeStudioSettings::get_global(cx);
+        assert_eq!(defaults.scan_roots, vec!["~/frappe-benches".to_string()]);
+        assert!(defaults.manual_benches.is_empty());
+        assert!(defaults.node_overrides.is_empty());
+    });
+}

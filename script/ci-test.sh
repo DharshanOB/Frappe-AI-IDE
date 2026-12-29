@@ -19,6 +19,12 @@ fi
   rustc --version
   cargo --version
 
+  echo "==> Testing frappe_studio_core (engine + MCP)"
+  cargo test --locked -p frappe_studio_core
+
+  echo "==> Testing frappe_studio (GPUI panel + dashboard)"
+  cargo test --locked -p frappe_studio --lib
+
   echo "==> Testing github_issues_panel"
   cargo test --locked -p github_issues_panel --lib
 

@@ -1098,6 +1098,20 @@
     // Show "absolute" or "relative" dates in graph rows.
     "date_style": "absolute",
   },
+  "frappe_studio": {
+    // Where to dock the Frappe Studio panel. Can be 'left' or 'right'.
+    "dock": "left",
+    // Parent directories scanned for local Frappe benches.
+    "scan_roots": ["~/frappe-benches"],
+    // Manually registered Frappe bench paths outside scan_roots.
+    "manual_benches": [],
+    // MariaDB authentication mode for site operations. Can be 'password' or 'socket'.
+    "mariadb_auth_mode": "password",
+    // Optional MariaDB root username override (null defaults to root).
+    "mariadb_root_username": null,
+    // Per-bench Node.js version overrides (bench path -> fnm version, e.g. "20" or "24").
+    "node_overrides": {},
+  },
   "github_issues_panel": {
     // Where to dock the GitHub issues panel. Can be 'left' or 'right'.
     "dock": "right",

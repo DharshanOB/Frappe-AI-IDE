@@ -21,18 +21,20 @@ fi
   rustc --version
   cargo --version
 
-  echo "==> Building benchpress and cli (release)"
+  echo "==> Building benchpress, cli, and frappe-studio-mcp (release)"
   cargo build --release --locked -p zed --bin benchpress
   cargo build --release --locked -p cli --bin cli
+  cargo build --release --locked -p frappe_studio_core --bin frappe-studio-mcp
 
   cp target/release/benchpress "$OUTPUT_DIR/bin/benchpress"
   cp target/release/cli "$OUTPUT_DIR/bin/cli"
+  cp target/release/frappe-studio-mcp "$OUTPUT_DIR/bin/frappe-studio-mcp"
 
   echo "==> Built artifacts"
-  ls -lh "$OUTPUT_DIR/bin/benchpress" "$OUTPUT_DIR/bin/cli"
+  ls -lh "$OUTPUT_DIR/bin/benchpress" "$OUTPUT_DIR/bin/cli" "$OUTPUT_DIR/bin/frappe-studio-mcp"
   (
     cd "$OUTPUT_DIR/bin"
-    sha256sum benchpress cli > ../checksums.txt
+    sha256sum benchpress cli frappe-studio-mcp > ../checksums.txt
   )
   cat "$OUTPUT_DIR/checksums.txt"
 } 2>&1 | tee "$OUTPUT_DIR/build.log"
