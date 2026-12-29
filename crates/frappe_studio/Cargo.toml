@@ -14,7 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 collections.workspace = true
 credentials_provider.workspace = true
 frappe_studio_core.workspace = true
@@ -23,14 +23,14 @@ futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 project.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 settings.workspace = true
 task.workspace = true
 ui.workspace = true
 ui_input.workspace = true
 util.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 zed_credentials_provider.workspace = true
 
