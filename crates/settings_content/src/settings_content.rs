@@ -1460,6 +1460,16 @@ pub struct OutlinePanelSettingsContent {
     pub multi_buffer_hide_symbols: Option<bool>,
 }
 
+#[derive(
+    Clone, Copy, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubIssuesPanelAgent {
+    #[default]
+    Claude,
+    Antigravity,
+}
+
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct GithubIssuesPanelSettingsContent {
@@ -1473,6 +1483,15 @@ pub struct GithubIssuesPanelSettingsContent {
     ///
     /// Default: null
     pub runner: Option<String>,
+    /// Which agent `frappe-runner.js` should use for "Run with agent".
+    ///
+    /// Default: claude
+    pub agent: Option<GithubIssuesPanelAgent>,
+    /// Passes `--no-sandbox` to `frappe-runner.js` (needed on Linux where `sandbox-exec` is
+    /// unavailable). Only enable if you accept running the agent and `--verify` without isolation.
+    ///
+    /// Default: false
+    pub no_sandbox: Option<bool>,
 }
 
 #[derive(

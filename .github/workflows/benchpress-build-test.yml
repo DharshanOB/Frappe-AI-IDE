@@ -1,0 +1,145 @@
+name: Benchpress Build and Test
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: ./script/linux
+
+      - name: Ensure Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: benchpress-test
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Run test.sh
+        env:
+          OUTPUT_DIR: outputs
+        run: |
+          chmod +x ./test.sh
+          ./test.sh
+
+      - name: Publish test summary
+        if: always()
+        run: |
+          {
+            echo "## Test Results"
+            echo '```text'
+            if [[ -f outputs/test.log ]]; then
+              tail -n 120 outputs/test.log
+            else
+              echo "outputs/test.log was not produced."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-outputs
+          path: outputs/
+          if-no-files-found: warn
+
+  build:
+    name: Build (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: ./script/linux
+
+      - name: Ensure Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: benchpress-build
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Run build.sh
+        env:
+          OUTPUT_DIR: outputs
+        run: |
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Publish build summary
+        if: always()
+        run: |
+          {
+            echo "## Build Outputs"
+            if [[ -f outputs/checksums.txt ]]; then
+              echo '```text'
+              ls -lh outputs/bin/
+              echo ""
+              cat outputs/checksums.txt
+              echo '```'
+            fi
+            echo "### Build Log Tail"
+            echo '```text'
+            if [[ -f outputs/build.log ]]; then
+              tail -n 80 outputs/build.log
+            else
+              echo "outputs/build.log was not produced."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-outputs
+          path: outputs/
+          if-no-files-found: warn

@@ -7255,7 +7255,11 @@ dependencies = [
 name = "github_issues_panel"
 version = "0.1.0"
 dependencies = [
+ "acp_thread",
+ "action_log",
  "agent",
+ "agent-client-protocol",
+ "agent_servers",
  "agent_ui",
  "anyhow",
  "collections",
@@ -7265,6 +7269,7 @@ dependencies = [
  "gpui",
  "language_model",
  "libc",
+ "log",
  "markdown",
  "menu",
  "paths",
@@ -7281,6 +7286,7 @@ dependencies = [
  "ui_input",
  "util",
  "uuid",
+ "watch",
  "workspace",
 ]
 
