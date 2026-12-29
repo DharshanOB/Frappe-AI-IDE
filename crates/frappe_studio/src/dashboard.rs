@@ -7,7 +7,8 @@ use frappe_studio_core::{
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, px,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, WeakEntity,
+    Window, px,
 };
 use ui::{
     Button, ButtonSize, ButtonStyle, Checkbox, Icon, IconName, IconSize, Label, LabelSize,
@@ -107,65 +108,98 @@ impl FormInputs {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| "~/frappe-benches".to_string());
 
-        let new_bench_parent = cx.new(|cx| InputField::new(window, cx, "Parent directory"));
+        let new_bench_parent =
+            cx.new(|cx| InputField::new(window, cx, "Parent directory").label("Parent directory"));
         new_bench_parent.update(cx, |field, cx| {
             field.set_text(&default_benches_parent, window, cx);
         });
-        let new_bench_branch = cx.new(|cx| InputField::new(window, cx, "version-16"));
+        let new_bench_branch =
+            cx.new(|cx| InputField::new(window, cx, "version-16").label("Frappe branch"));
         new_bench_branch.update(cx, |field, cx| {
             field.set_text("version-16", window, cx);
         });
-        let app_license = cx.new(|cx| InputField::new(window, cx, "MIT"));
+        let app_license = cx.new(|cx| InputField::new(window, cx, "MIT").label("License"));
         app_license.update(cx, |field, cx| {
             field.set_text("MIT", window, cx);
         });
 
         Self {
             bench_filter: cx.new(|cx| InputField::new(window, cx, "Search benches…")),
-            new_bench_name: cx.new(|cx| InputField::new(window, cx, "my-frappe-bench")),
+            new_bench_name: cx
+                .new(|cx| InputField::new(window, cx, "my-frappe-bench").label("Bench name")),
             new_bench_parent,
             new_bench_branch,
-            new_bench_python: cx.new(|cx| InputField::new(window, cx, "Auto (3.14 / 3.12)")),
-            new_bench_node: cx.new(|cx| InputField::new(window, cx, "Auto (24 / 20)")),
-            existing_bench_path: cx
-                .new(|cx| InputField::new(window, cx, "/home/user/frappe-bench")),
-            db_username: cx.new(|cx| InputField::new(window, cx, "root")),
-            db_password: cx.new(|cx| {
-                InputField::new(window, cx, "MariaDB root password").masked(true)
+            new_bench_python: cx
+                .new(|cx| InputField::new(window, cx, "Auto (3.14 / 3.12)").label("Python version")),
+            new_bench_node: cx
+                .new(|cx| InputField::new(window, cx, "Auto (24 / 20)").label("Node.js version")),
+            existing_bench_path: cx.new(|cx| {
+                InputField::new(window, cx, "/home/user/frappe-bench").label("Bench directory")
             }),
-            site_name: cx.new(|cx| InputField::new(window, cx, "demo.localhost")),
-            site_admin_password: cx
-                .new(|cx| InputField::new(window, cx, "Administrator password").masked(true)),
+            db_username: cx.new(|cx| InputField::new(window, cx, "root").label("Root username")),
+            db_password: cx.new(|cx| {
+                InputField::new(window, cx, "MariaDB root password")
+                    .label("Root password")
+                    .masked(true)
+            }),
+            site_name: cx
+                .new(|cx| InputField::new(window, cx, "demo.localhost").label("Site name")),
+            site_admin_password: cx.new(|cx| {
+                InputField::new(window, cx, "Administrator password")
+                    .label("Administrator password")
+                    .masked(true)
+            }),
             site_install_apps: cx.new(|cx| {
                 InputField::new(window, cx, "Optional apps, comma-separated (e.g. erpnext)")
+                    .label("Install apps")
             }),
-            restore_db_path: cx
-                .new(|cx| InputField::new(window, cx, "/path/to/database.sql.gz")),
-            restore_public_files: cx
-                .new(|cx| InputField::new(window, cx, "Optional public files .tar")),
-            restore_private_files: cx
-                .new(|cx| InputField::new(window, cx, "Optional private files .tar")),
-            drop_confirm: cx
-                .new(|cx| InputField::new(window, cx, "Type the exact site name to confirm")),
-            app_name: cx.new(|cx| InputField::new(window, cx, "my_custom_app")),
-            app_title: cx.new(|cx| InputField::new(window, cx, "My Custom App")),
-            app_description: cx.new(|cx| InputField::new(window, cx, "Short description")),
-            app_publisher: cx.new(|cx| InputField::new(window, cx, "Publisher name")),
-            app_email: cx.new(|cx| InputField::new(window, cx, "dev@example.com")),
+            restore_db_path: cx.new(|cx| {
+                InputField::new(window, cx, "/path/to/database.sql.gz")
+                    .label("Database backup (.sql / .sql.gz)")
+            }),
+            restore_public_files: cx.new(|cx| {
+                InputField::new(window, cx, "Optional public files .tar")
+                    .label("Public files archive (optional)")
+            }),
+            restore_private_files: cx.new(|cx| {
+                InputField::new(window, cx, "Optional private files .tar")
+                    .label("Private files archive (optional)")
+            }),
+            drop_confirm: cx.new(|cx| {
+                InputField::new(window, cx, "Type the exact site name to confirm")
+                    .label("Confirmation")
+            }),
+            app_name: cx.new(|cx| {
+                InputField::new(window, cx, "my_custom_app").label("App name (snake_case)")
+            }),
+            app_title: cx
+                .new(|cx| InputField::new(window, cx, "My Custom App").label("App title")),
+            app_description: cx
+                .new(|cx| InputField::new(window, cx, "Short description").label("Description")),
+            app_publisher: cx
+                .new(|cx| InputField::new(window, cx, "Publisher name").label("Publisher")),
+            app_email: cx
+                .new(|cx| InputField::new(window, cx, "dev@example.com").label("Publisher email")),
             app_license,
-            app_target_site: cx
-                .new(|cx| InputField::new(window, cx, "Optional site to install onto")),
+            app_target_site: cx.new(|cx| {
+                InputField::new(window, cx, "Optional site to install onto")
+                    .label("Install on site (optional)")
+            }),
             get_app_source: cx.new(|cx| {
                 InputField::new(
                     window,
                     cx,
                     "Git URL or app name (e.g. https://github.com/frappe/erpnext)",
                 )
+                .label("Repository URL or app name")
             }),
-            get_app_branch: cx
-                .new(|cx| InputField::new(window, cx, "Optional branch (e.g. version-16)")),
-            node_override: cx
-                .new(|cx| InputField::new(window, cx, "Custom fnm version (e.g. 20 or 24)")),
+            get_app_branch: cx.new(|cx| {
+                InputField::new(window, cx, "Optional branch (e.g. version-16)")
+                    .label("Branch (optional)")
+            }),
+            node_override: cx.new(|cx| {
+                InputField::new(window, cx, "Custom fnm version (e.g. 20 or 24)")
+            }),
         }
     }
 }
@@ -269,6 +303,97 @@ impl FrappeStudioDashboard {
         cx.notify();
     }
 
+    fn pick_path_into_input(
+        &self,
+        input: Entity<InputField>,
+        files: bool,
+        directories: bool,
+        prompt: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(chosen) = paths.into_iter().next() {
+                    let chosen_text = chosen.to_string_lossy().into_owned();
+                    cx.update(|window, cx| {
+                        input.update(cx, |field, cx| {
+                            field.set_text(&chosen_text, window, cx);
+                        });
+                    })
+                    .log_err();
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn pick_and_add_existing_bench(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select existing Frappe bench directory".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                if let Some(chosen) = paths.into_iter().next() {
+                    let chosen_text = chosen.to_string_lossy().into_owned();
+                    cx.update(|_, cx| {
+                        store.update(cx, |store, cx| {
+                            store.add_manual_bench(chosen_text, cx);
+                        });
+                    })
+                    .log_err();
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_path_picker_row(
+        &self,
+        button_id: &'static str,
+        input: Entity<InputField>,
+        files: bool,
+        directories: bool,
+        prompt: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let input_for_picker = input.clone();
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_end()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(input))
+            .child(
+                div().flex_shrink_0().pb(px(2.)).child(
+                    Button::new(button_id, "Browse…")
+                        .style(ButtonStyle::Subtle)
+                        .start_icon(Icon::new(IconName::FolderOpen).size(IconSize::Small))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_path_into_input(
+                                input_for_picker.clone(),
+                                files,
+                                directories,
+                                prompt,
+                                window,
+                                cx,
+                            );
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn render_left_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let filter_text = self
@@ -300,121 +425,143 @@ impl FrappeStudioDashboard {
 
         v_flex()
             .w(px(276.))
+            .flex_shrink_0()
             .h_full()
+            .overflow_hidden()
             .border_r_1()
             .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().panel_background)
             .p_3()
             .gap_2()
             .child(self.render_health_bar(health.as_ref(), is_refreshing_health, cx))
-            .child(self.inputs.bench_filter.clone())
+            .child(div().w_full().min_w_0().child(self.inputs.bench_filter.clone()))
             .child(
                 div()
                     .id("dashboard-bench-list")
                     .flex_1()
                     .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .child(if is_loading && benches.is_empty() {
                         v_flex()
+                            .w_full()
+                            .min_w_0()
                             .p_2()
                             .child(Label::new("Discovering benches…").color(Color::Muted))
                     } else if benches.is_empty() {
-                        v_flex().p_2().child(
+                        v_flex().w_full().min_w_0().p_2().child(
                             Label::new("No matching benches.")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                     } else {
-                        v_flex().gap_1().children(benches.iter().map(|bench| {
-                            let is_selected = selected_path.as_ref().is_some_and(|selected| {
-                                selected == &bench.realpath || selected == &bench.path
-                            });
-                            let bench_path = bench.realpath.clone();
-                            let port_text = bench
-                                .ports
-                                .map(|ports| format!(":{}", ports.webserver_port))
-                                .unwrap_or_else(|| "no ports".to_string());
-                            let compact = self.density == UiDensity::Compact;
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .children(benches.iter().map(|bench| {
+                                let is_selected = selected_path.as_ref().is_some_and(|selected| {
+                                    selected == &bench.realpath || selected == &bench.path
+                                });
+                                let bench_path = bench.realpath.clone();
+                                let port_text = bench
+                                    .ports
+                                    .map(|ports| format!(":{}", ports.webserver_port))
+                                    .unwrap_or_else(|| "no ports".to_string());
+                                let compact = self.density == UiDensity::Compact;
 
-                            h_flex()
-                                .id(SharedString::from(format!("rail-bench-{}", bench.name)))
-                                .justify_between()
-                                .gap_1p5()
-                                .px_2()
-                                .py(if compact { px(5.) } else { px(8.) })
-                                .rounded_md()
-                                .border_1()
-                                .border_color(if is_selected {
-                                    cx.theme().colors().border_focused
-                                } else {
-                                    cx.theme().colors().border_variant
-                                })
-                                .bg(if is_selected {
-                                    cx.theme().colors().element_selected
-                                } else {
-                                    cx.theme().colors().surface_background
-                                })
-                                .cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().colors().element_hover))
-                                .tooltip(Tooltip::text(bench.path.display().to_string()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |store, cx| {
-                                        store.select_bench(bench_path.clone(), cx);
-                                    });
-                                }))
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1p5()
-                                        .child(
-                                            Icon::new(bench_status_icon(bench.status))
-                                                .size(IconSize::XSmall)
-                                                .color(status_color(bench.status)),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .min_w_0()
-                                                .child(
-                                                    Label::new(bench.name.clone())
-                                                        .size(LabelSize::Small)
-                                                        .weight(gpui::FontWeight::MEDIUM),
-                                                )
-                                                .when(!compact, |col| {
-                                                    col.child(
-                                                        Label::new(format!(
-                                                            "{} · {} site(s) · {} app(s)",
-                                                            bench.status.label(),
-                                                            bench.sites.len(),
-                                                            bench.apps.len()
-                                                        ))
-                                                        .size(LabelSize::XSmall)
-                                                        .color(Color::Muted),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .when(
-                                            bench.is_slow_wsl_mount
-                                                || !bench.port_conflicts.is_empty(),
-                                            |meta| {
-                                                meta.child(
-                                                    Icon::new(IconName::Warning)
+                                h_flex()
+                                    .id(SharedString::from(format!("rail-bench-{}", bench.name)))
+                                    .w_full()
+                                    .min_w_0()
+                                    .justify_between()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py(if compact { px(5.) } else { px(8.) })
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(if is_selected {
+                                        cx.theme().colors().border_focused
+                                    } else {
+                                        cx.theme().colors().border_variant
+                                    })
+                                    .bg(if is_selected {
+                                        cx.theme().colors().element_selected
+                                    } else {
+                                        cx.theme().colors().surface_background
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                                    .tooltip(Tooltip::text(bench.path.display().to_string()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.select_bench(bench_path.clone(), cx);
+                                        });
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .gap_1p5()
+                                            .child(
+                                                div().flex_shrink_0().child(
+                                                    Icon::new(bench_status_icon(bench.status))
                                                         .size(IconSize::XSmall)
-                                                        .color(Color::Warning),
-                                                )
-                                            },
-                                        )
-                                        .child(pill(port_text, Color::Muted, cx)),
-                                )
-                        }))
+                                                        .color(status_color(bench.status)),
+                                                ),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        Label::new(bench.name.clone())
+                                                            .size(LabelSize::Small)
+                                                            .weight(gpui::FontWeight::MEDIUM)
+                                                            .truncate(),
+                                                    )
+                                                    .when(!compact, |col| {
+                                                        col.child(
+                                                            Label::new(format!(
+                                                                "{} · {} site(s) · {} app(s)",
+                                                                bench.status.label(),
+                                                                bench.sites.len(),
+                                                                bench.apps.len()
+                                                            ))
+                                                            .size(LabelSize::XSmall)
+                                                            .color(Color::Muted)
+                                                            .truncate(),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .gap_1()
+                                            .when(
+                                                bench.is_slow_wsl_mount
+                                                    || !bench.port_conflicts.is_empty(),
+                                                |meta| {
+                                                    meta.child(
+                                                        Icon::new(IconName::Warning)
+                                                            .size(IconSize::XSmall)
+                                                            .color(Color::Warning),
+                                                    )
+                                                },
+                                            )
+                                            .child(mono_pill(port_text, Color::Muted, cx)),
+                                    )
+                            }))
                     }),
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_1()
                     .pt_2()
                     .border_t_1()
@@ -429,13 +576,13 @@ impl FrappeStudioDashboard {
                             })),
                     )
                     .child(
-                        Button::new("rail-add-existing", "Add Existing Bench")
+                        Button::new("rail-add-existing", "Add Existing Bench…")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
                             .full_width()
                             .start_icon(Icon::new(IconName::Folder).size(IconSize::XSmall))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_drawer(ActiveDrawer::AddExistingBench, window, cx);
+                                this.pick_and_add_existing_bench(window, cx);
                             })),
                     )
                     .child(
@@ -446,6 +593,7 @@ impl FrappeStudioDashboard {
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
                         .full_width()
+                        .truncate(true)
                         .start_icon(Icon::new(IconName::Lock).size(IconSize::XSmall))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_drawer(ActiveDrawer::DbCredentials, window, cx);
@@ -467,33 +615,40 @@ impl FrappeStudioDashboard {
                     )
                     .child(
                         h_flex()
+                            .w_full()
                             .gap_1()
                             .pt_1()
                             .child(
-                                Button::new("density-comfortable", "Comfortable")
-                                    .style(if self.density == UiDensity::Comfortable {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Subtle
-                                    })
-                                    .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.density = UiDensity::Comfortable;
-                                        cx.notify();
-                                    })),
+                                div().flex_1().child(
+                                    Button::new("density-comfortable", "Comfortable")
+                                        .style(if self.density == UiDensity::Comfortable {
+                                            ButtonStyle::Filled
+                                        } else {
+                                            ButtonStyle::Subtle
+                                        })
+                                        .size(ButtonSize::Compact)
+                                        .full_width()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.density = UiDensity::Comfortable;
+                                            cx.notify();
+                                        })),
+                                ),
                             )
                             .child(
-                                Button::new("density-compact", "Compact")
-                                    .style(if self.density == UiDensity::Compact {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Subtle
-                                    })
-                                    .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.density = UiDensity::Compact;
-                                        cx.notify();
-                                    })),
+                                div().flex_1().child(
+                                    Button::new("density-compact", "Compact")
+                                        .style(if self.density == UiDensity::Compact {
+                                            ButtonStyle::Filled
+                                        } else {
+                                            ButtonStyle::Subtle
+                                        })
+                                        .size(ButtonSize::Compact)
+                                        .full_width()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.density = UiDensity::Compact;
+                                            cx.notify();
+                                        })),
+                                ),
                             ),
                     ),
             )
@@ -551,6 +706,8 @@ impl FrappeStudioDashboard {
         };
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .rounded_md()
             .border_1()
             .border_color(cx.theme().colors().border_variant)
@@ -560,7 +717,10 @@ impl FrappeStudioDashboard {
             .child(
                 h_flex()
                     .id("health-bar-trigger")
+                    .w_full()
+                    .min_w_0()
                     .justify_between()
+                    .gap_1()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_health_details = !this.show_health_details;
@@ -568,37 +728,48 @@ impl FrappeStudioDashboard {
                     }))
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .gap_1p5()
                             .child(
-                                Icon::new(summary_icon)
-                                    .size(IconSize::XSmall)
-                                    .color(summary_color),
+                                div().flex_shrink_0().child(
+                                    Icon::new(summary_icon)
+                                        .size(IconSize::XSmall)
+                                        .color(summary_color),
+                                ),
                             )
                             .child(
                                 Label::new(env_label)
                                     .size(LabelSize::XSmall)
-                                    .weight(gpui::FontWeight::SEMIBOLD),
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex_none(),
                             )
                             .child(
                                 Label::new(summary_text)
                                     .size(LabelSize::XSmall)
-                                    .color(summary_color),
+                                    .color(summary_color)
+                                    .truncate(),
                             ),
                     )
                     .child(
-                        Icon::new(if self.show_health_details {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
+                        div().flex_shrink_0().child(
+                            Icon::new(if self.show_health_details {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                        ),
                     ),
             )
             .when(self.show_health_details, |box_el| {
                 let mut rows: Vec<gpui::AnyElement> = Vec::new();
                 rows.push(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .justify_between()
                         .pt_1()
                         .border_t_1()
@@ -642,12 +813,20 @@ impl FrappeStudioDashboard {
                             .unwrap_or_else(|| format!("{:?}", item.status).to_ascii_lowercase());
                         rows.push(
                             v_flex()
+                                .w_full()
+                                .min_w_0()
                                 .gap_0p5()
                                 .child(
                                     h_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .justify_between()
+                                        .gap_1()
                                         .child(
                                             h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
                                                 .gap_1()
                                                 .child(
                                                     Icon::new(icon)
@@ -656,21 +835,32 @@ impl FrappeStudioDashboard {
                                                 )
                                                 .child(
                                                     Label::new(item.label.clone())
-                                                        .size(LabelSize::XSmall),
+                                                        .size(LabelSize::XSmall)
+                                                        .truncate(),
                                                 ),
                                         )
                                         .child(
-                                            Label::new(right)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(90.))
+                                                .overflow_hidden()
+                                                .child(
+                                                    Label::new(right)
+                                                        .size(LabelSize::XSmall)
+                                                        .buffer_font(cx)
+                                                        .color(Color::Muted)
+                                                        .truncate(),
+                                                ),
                                         ),
                                 )
                                 .when(item.status != HealthItemStatus::Ok, |entry| {
                                     entry.when_some(item.guidance.clone(), |entry, guidance| {
                                         entry.child(
-                                            Label::new(guidance)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
+                                            div().w_full().min_w_0().child(
+                                                Label::new(guidance)
+                                                    .size(LabelSize::XSmall)
+                                                    .color(Color::Muted),
+                                            ),
                                         )
                                     })
                                 })
@@ -690,26 +880,37 @@ impl FrappeStudioDashboard {
     ) -> Option<gpui::AnyElement> {
         let drawer_frame = |title: &str, body: gpui::Div| {
             v_flex()
+                .w_full()
+                .min_w_0()
                 .p_3()
-                .gap_2()
+                .gap_2p5()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().colors().border_focused)
                 .bg(cx.theme().colors().elevated_surface_background)
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .justify_between()
+                        .gap_2()
                         .child(
-                            Label::new(title.to_string()).weight(gpui::FontWeight::SEMIBOLD),
+                            div().flex_1().min_w_0().child(
+                                Label::new(title.to_string())
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            ),
                         )
                         .child(
-                            Button::new("close-drawer", "Close")
-                                .style(ButtonStyle::Subtle)
-                                .size(ButtonSize::Compact)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
+                            div().flex_shrink_0().child(
+                                Button::new("close-drawer", "Close")
+                                    .style(ButtonStyle::Subtle)
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
+                            ),
                         ),
                 )
-                .child(body)
+                .child(body.w_full().min_w_0())
                 .into_any_element()
         };
 
@@ -717,18 +918,43 @@ impl FrappeStudioDashboard {
             ActiveDrawer::None => None,
             ActiveDrawer::NewBench => {
                 let skip_assets = self.new_bench_skip_assets;
+                let parent_picker = self.render_path_picker_row(
+                    "browse-new-bench-parent",
+                    self.inputs.new_bench_parent.clone(),
+                    false,
+                    true,
+                    "Select parent directory for new bench",
+                    cx,
+                );
                 Some(drawer_frame(
                     "Create New Frappe Bench",
                     v_flex()
-                        .gap_2()
-                        .child(self.inputs.new_bench_name.clone())
-                        .child(self.inputs.new_bench_parent.clone())
+                        .gap_2p5()
+                        .child(div().w_full().min_w_0().child(self.inputs.new_bench_name.clone()))
+                        .child(parent_picker)
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(div().flex_1().child(self.inputs.new_bench_branch.clone()))
-                                .child(div().flex_1().child(self.inputs.new_bench_python.clone()))
-                                .child(div().flex_1().child(self.inputs.new_bench_node.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_branch.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_python.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_node.clone()),
+                                ),
                         )
                         .child(
                             Checkbox::new(
@@ -746,77 +972,109 @@ impl FrappeStudioDashboard {
                             })),
                         )
                         .child(
-                            Button::new("submit-new-bench", "Create Bench")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let input = CreateBenchInput {
-                                        name: this.inputs.new_bench_name.read(cx).text(cx),
-                                        parent_dir: PathBuf::from(
-                                            this.inputs.new_bench_parent.read(cx).text(cx).trim(),
-                                        ),
-                                        branch: this.inputs.new_bench_branch.read(cx).text(cx),
-                                        python_version: non_empty(
-                                            this.inputs.new_bench_python.read(cx).text(cx),
-                                        ),
-                                        node_version: non_empty(
-                                            this.inputs.new_bench_node.read(cx).text(cx),
-                                        ),
-                                        skip_assets: this.new_bench_skip_assets,
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.create_new_bench(input, cx);
-                                    });
-                                })),
+                            h_flex().gap_2().child(
+                                Button::new("submit-new-bench", "Create Bench")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let input = CreateBenchInput {
+                                            name: this.inputs.new_bench_name.read(cx).text(cx),
+                                            parent_dir: PathBuf::from(
+                                                this.inputs.new_bench_parent.read(cx).text(cx).trim(),
+                                            ),
+                                            branch: this.inputs.new_bench_branch.read(cx).text(cx),
+                                            python_version: non_empty(
+                                                this.inputs.new_bench_python.read(cx).text(cx),
+                                            ),
+                                            node_version: non_empty(
+                                                this.inputs.new_bench_node.read(cx).text(cx),
+                                            ),
+                                            skip_assets: this.new_bench_skip_assets,
+                                        };
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.create_new_bench(input, cx);
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
-            ActiveDrawer::AddExistingBench => Some(drawer_frame(
-                "Register Existing Bench",
-                v_flex()
-                    .gap_2()
-                    .child(
-                        Label::new("Existing benches are never mutated on registration.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(self.inputs.existing_bench_path.clone())
-                    .child(
-                        Button::new("submit-existing-bench", "Add Bench")
-                            .style(ButtonStyle::Filled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let path = this.inputs.existing_bench_path.read(cx).text(cx);
-                                this.close_drawer(cx);
-                                this.store.update(cx, |store, cx| {
-                                    store.add_manual_bench(path, cx);
-                                });
-                            })),
-                    ),
-            )),
+            ActiveDrawer::AddExistingBench => {
+                let bench_picker = self.render_path_picker_row(
+                    "browse-existing-bench",
+                    self.inputs.existing_bench_path.clone(),
+                    false,
+                    true,
+                    "Select existing Frappe bench directory",
+                    cx,
+                );
+                Some(drawer_frame(
+                    "Register Existing Bench",
+                    v_flex()
+                        .gap_2p5()
+                        .child(
+                            div().w_full().min_w_0().child(
+                                Label::new("Existing benches are never mutated on registration.")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                        .child(bench_picker)
+                        .child(
+                            h_flex().gap_2().child(
+                                Button::new("submit-existing-bench", "Add Bench")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let path =
+                                            this.inputs.existing_bench_path.read(cx).text(cx);
+                                        this.close_drawer(cx);
+                                        this.store.update(cx, |store, cx| {
+                                            store.add_manual_bench(path, cx);
+                                        });
+                                    })),
+                            ),
+                        ),
+                ))
+            }
             ActiveDrawer::DbCredentials => {
                 let has_saved = self.store.read(cx).has_saved_db_password;
                 Some(drawer_frame(
                     "MariaDB Root Credentials",
                     v_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
-                            Label::new(if has_saved {
-                                "A MariaDB root password is saved in the system keychain. Enter a new one to update it."
-                            } else {
-                                "Stored securely in your system keychain via Benchpress credentials provider."
-                            })
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            div().w_full().min_w_0().child(
+                                Label::new(if has_saved {
+                                    "A MariaDB root password is saved in the system keychain. Enter a new one to update it."
+                                } else {
+                                    "Stored securely in your system keychain via Benchpress credentials provider."
+                                })
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                            ),
                         )
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(div().flex_1().child(self.inputs.db_username.clone()))
-                                .child(div().flex_1().child(self.inputs.db_password.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.db_username.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.db_password.clone()),
+                                ),
                         )
                         .child(
                             h_flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(
                                     Button::new("save-db-creds", "Save Password")
@@ -855,88 +1113,138 @@ impl FrappeStudioDashboard {
                 Some(drawer_frame(
                     "Create New Site",
                     v_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
-                            Label::new("Use `*.localhost` (e.g. demo.localhost) for zero /etc/hosts setup. developer_mode is enabled automatically.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().w_full().min_w_0().child(
+                                Label::new("Use `*.localhost` (e.g. demo.localhost) for zero /etc/hosts setup. developer_mode is enabled automatically.")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                         )
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(div().flex_1().child(self.inputs.site_name.clone()))
-                                .child(div().flex_1().child(self.inputs.site_admin_password.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.site_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.site_admin_password.clone()),
+                                ),
                         )
-                        .child(self.inputs.site_install_apps.clone())
+                        .child(div().w_full().min_w_0().child(self.inputs.site_install_apps.clone()))
                         .child(
-                            Button::new("submit-new-site", "Create Site")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let install_apps: Vec<String> = this
-                                        .inputs
-                                        .site_install_apps
-                                        .read(cx)
-                                        .text(cx)
-                                        .split(',')
-                                        .map(str::trim)
-                                        .filter(|item| !item.is_empty())
-                                        .map(str::to_string)
-                                        .collect();
-                                    let input = CreateSiteInput {
-                                        site_name: this.inputs.site_name.read(cx).text(cx),
-                                        admin_password: this
+                            h_flex().gap_2().child(
+                                Button::new("submit-new-site", "Create Site")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let install_apps: Vec<String> = this
                                             .inputs
-                                            .site_admin_password
+                                            .site_install_apps
                                             .read(cx)
-                                            .text(cx),
-                                        install_apps,
-                                    };
-                                    this.inputs.site_admin_password.update(cx, |field, cx| {
-                                        field.clear(window, cx);
-                                    });
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.create_site_action(bench_path.clone(), input, cx);
-                                    });
-                                })),
+                                            .text(cx)
+                                            .split(',')
+                                            .map(str::trim)
+                                            .filter(|item| !item.is_empty())
+                                            .map(str::to_string)
+                                            .collect();
+                                        let input = CreateSiteInput {
+                                            site_name: this.inputs.site_name.read(cx).text(cx),
+                                            admin_password: this
+                                                .inputs
+                                                .site_admin_password
+                                                .read(cx)
+                                                .text(cx),
+                                            install_apps,
+                                        };
+                                        this.inputs.site_admin_password.update(cx, |field, cx| {
+                                            field.clear(window, cx);
+                                        });
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.create_site_action(bench_path.clone(), input, cx);
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
             ActiveDrawer::RestoreSite { site_name } => {
                 let bench_path = bench?.realpath.clone();
                 let site_name = site_name.clone();
+                let db_picker = self.render_path_picker_row(
+                    "browse-restore-db",
+                    self.inputs.restore_db_path.clone(),
+                    true,
+                    false,
+                    "Select Frappe SQL backup (.sql or .sql.gz)",
+                    cx,
+                );
+                let public_picker = self.render_path_picker_row(
+                    "browse-restore-public",
+                    self.inputs.restore_public_files.clone(),
+                    true,
+                    false,
+                    "Select public files archive (.tar)",
+                    cx,
+                );
+                let private_picker = self.render_path_picker_row(
+                    "browse-restore-private",
+                    self.inputs.restore_private_files.clone(),
+                    true,
+                    false,
+                    "Select private files archive (.tar)",
+                    cx,
+                );
                 Some(drawer_frame(
                     &format!("Restore Site: {site_name}"),
                     v_flex()
-                        .gap_2()
-                        .child(self.inputs.restore_db_path.clone())
-                        .child(self.inputs.restore_public_files.clone())
-                        .child(self.inputs.restore_private_files.clone())
+                        .gap_2p5()
+                        .child(db_picker)
+                        .child(public_picker)
+                        .child(private_picker)
                         .child(
-                            Button::new("submit-restore-site", "Restore Database & Files")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let input = RestoreSiteInput {
-                                        site_name: site_name.clone(),
-                                        db_backup_path: PathBuf::from(
-                                            this.inputs.restore_db_path.read(cx).text(cx).trim(),
-                                        ),
-                                        public_files_path: non_empty(
-                                            this.inputs.restore_public_files.read(cx).text(cx),
-                                        )
-                                        .map(PathBuf::from),
-                                        private_files_path: non_empty(
-                                            this.inputs.restore_private_files.read(cx).text(cx),
-                                        )
-                                        .map(PathBuf::from),
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.restore_site_action(bench_path.clone(), input, cx);
-                                    });
-                                })),
+                            h_flex().gap_2().child(
+                                Button::new("submit-restore-site", "Restore Database & Files")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let input = RestoreSiteInput {
+                                            site_name: site_name.clone(),
+                                            db_backup_path: PathBuf::from(
+                                                this.inputs
+                                                    .restore_db_path
+                                                    .read(cx)
+                                                    .text(cx)
+                                                    .trim(),
+                                            ),
+                                            public_files_path: non_empty(
+                                                this.inputs.restore_public_files.read(cx).text(cx),
+                                            )
+                                            .map(PathBuf::from),
+                                            private_files_path: non_empty(
+                                                this.inputs.restore_private_files.read(cx).text(cx),
+                                            )
+                                            .map(PathBuf::from),
+                                        };
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.restore_site_action(
+                                                bench_path.clone(),
+                                                input,
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
@@ -949,15 +1257,17 @@ impl FrappeStudioDashboard {
                 Some(drawer_frame(
                     &format!("Drop Site: {site_name}"),
                     v_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
-                            Label::new(format!(
-                                "This permanently deletes site `{site_name}` and its MariaDB database. Type `{site_name}` below to confirm."
-                            ))
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
+                            div().w_full().min_w_0().child(
+                                Label::new(format!(
+                                    "This permanently deletes site `{site_name}` and its MariaDB database. Type `{site_name}` below to confirm."
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                            ),
                         )
-                        .child(self.inputs.drop_confirm.clone())
+                        .child(div().w_full().min_w_0().child(self.inputs.drop_confirm.clone()))
                         .child(
                             Checkbox::new(
                                 "drop-backup-checkbox",
@@ -974,20 +1284,22 @@ impl FrappeStudioDashboard {
                             })),
                         )
                         .child(
-                            Button::new("submit-drop-site", "Drop Site Permanently")
-                                .style(ButtonStyle::Filled)
-                                .disabled(!confirmed)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let input = DropSiteInput {
-                                        site_name: site_name.clone(),
-                                        backup_before_drop: this.drop_backup_before_drop,
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.drop_site_action(bench_path.clone(), input, cx);
-                                    });
-                                })),
+                            h_flex().gap_2().child(
+                                Button::new("submit-drop-site", "Drop Site Permanently")
+                                    .style(ButtonStyle::Filled)
+                                    .disabled(!confirmed)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let input = DropSiteInput {
+                                            site_name: site_name.clone(),
+                                            backup_before_drop: this.drop_backup_before_drop,
+                                        };
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.drop_site_action(bench_path.clone(), input, cx);
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
@@ -998,24 +1310,55 @@ impl FrappeStudioDashboard {
                 Some(drawer_frame(
                     "Create Custom Frappe App",
                     v_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(div().flex_1().child(self.inputs.app_name.clone()))
-                                .child(div().flex_1().child(self.inputs.app_title.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.app_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.app_title.clone()),
+                                ),
                         )
-                        .child(self.inputs.app_description.clone())
+                        .child(div().w_full().min_w_0().child(self.inputs.app_description.clone()))
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_2()
-                                .child(div().flex_1().child(self.inputs.app_publisher.clone()))
-                                .child(div().flex_1().child(self.inputs.app_email.clone()))
-                                .child(div().w(px(110.)).child(self.inputs.app_license.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.app_publisher.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.app_email.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(140.))
+                                        .child(self.inputs.app_license.clone()),
+                                ),
                         )
-                        .child(self.inputs.app_target_site.clone())
+                        .child(div().w_full().min_w_0().child(self.inputs.app_target_site.clone()))
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .gap_3()
                                 .child(
                                     Checkbox::new(
@@ -1050,32 +1393,38 @@ impl FrappeStudioDashboard {
                                 ),
                         )
                         .child(
-                            Button::new("submit-create-app", "Create App")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let input = CreateAppInput {
-                                        app_name: this.inputs.app_name.read(cx).text(cx),
-                                        app_title: this.inputs.app_title.read(cx).text(cx),
-                                        app_description: this
-                                            .inputs
-                                            .app_description
-                                            .read(cx)
-                                            .text(cx),
-                                        app_publisher: this.inputs.app_publisher.read(cx).text(cx),
-                                        app_email: this.inputs.app_email.read(cx).text(cx),
-                                        app_license: this.inputs.app_license.read(cx).text(cx),
-                                        create_git_repo: this.create_app_git_repo,
-                                        create_github_workflow: this.create_app_github_workflow,
-                                        target_site: non_empty(
-                                            this.inputs.app_target_site.read(cx).text(cx),
-                                        ),
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.create_app_action(bench_path.clone(), input, cx);
-                                    });
-                                })),
+                            h_flex().gap_2().child(
+                                Button::new("submit-create-app", "Create App")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let input = CreateAppInput {
+                                            app_name: this.inputs.app_name.read(cx).text(cx),
+                                            app_title: this.inputs.app_title.read(cx).text(cx),
+                                            app_description: this
+                                                .inputs
+                                                .app_description
+                                                .read(cx)
+                                                .text(cx),
+                                            app_publisher: this
+                                                .inputs
+                                                .app_publisher
+                                                .read(cx)
+                                                .text(cx),
+                                            app_email: this.inputs.app_email.read(cx).text(cx),
+                                            app_license: this.inputs.app_license.read(cx).text(cx),
+                                            create_git_repo: this.create_app_git_repo,
+                                            create_github_workflow: this.create_app_github_workflow,
+                                            target_site: non_empty(
+                                                this.inputs.app_target_site.read(cx).text(cx),
+                                            ),
+                                        };
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.create_app_action(bench_path.clone(), input, cx);
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
@@ -1085,10 +1434,13 @@ impl FrappeStudioDashboard {
                 Some(drawer_frame(
                     "Get Existing App",
                     v_flex()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
-                            h_flex().flex_wrap().gap_1().children(APP_PRESETS.iter().map(
-                                |preset| {
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(APP_PRESETS.iter().map(|preset| {
                                     let repo = preset.repo_url;
                                     let branch_hint = default_branch.clone();
                                     Button::new(
@@ -1108,27 +1460,28 @@ impl FrappeStudioDashboard {
                                             });
                                         }
                                     }))
-                                },
-                            )),
-                        )
-                        .child(self.inputs.get_app_source.clone())
-                        .child(self.inputs.get_app_branch.clone())
-                        .child(
-                            Button::new("submit-get-app", "Fetch App")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let input = GetAppInput {
-                                        source: this.inputs.get_app_source.read(cx).text(cx),
-                                        branch: non_empty(
-                                            this.inputs.get_app_branch.read(cx).text(cx),
-                                        ),
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.get_app_action(bench_path.clone(), input, cx);
-                                    });
                                 })),
+                        )
+                        .child(div().w_full().min_w_0().child(self.inputs.get_app_source.clone()))
+                        .child(div().w_full().min_w_0().child(self.inputs.get_app_branch.clone()))
+                        .child(
+                            h_flex().gap_2().child(
+                                Button::new("submit-get-app", "Fetch App")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let input = GetAppInput {
+                                            source: this.inputs.get_app_source.read(cx).text(cx),
+                                            branch: non_empty(
+                                                this.inputs.get_app_branch.read(cx).text(cx),
+                                            ),
+                                        };
+                                        this.close_drawer(cx);
+                                        this.active_tab = DashboardTab::Activity;
+                                        this.store.update(cx, |store, cx| {
+                                            store.get_app_action(bench_path.clone(), input, cx);
+                                        });
+                                    })),
+                            ),
                         ),
                 ))
             }
@@ -1159,10 +1512,10 @@ impl FrappeStudioDashboard {
                 Some(version) => format!("{branch} · {version}"),
                 None => branch.clone(),
             };
-            meta_pills.push(pill(label, Color::Default, cx));
+            meta_pills.push(mono_pill(label, Color::Default, cx));
         }
         if let Some(python_path) = &bench.python_path {
-            meta_pills.push(pill(
+            meta_pills.push(mono_pill(
                 format!("Python: {}", format_short_path(python_path)),
                 Color::Muted,
                 cx,
@@ -1175,10 +1528,14 @@ impl FrappeStudioDashboard {
         } else {
             "Node: system PATH".to_string()
         };
-        meta_pills.push(pill(node_pill, Color::Muted, cx));
+        meta_pills.push(mono_pill(node_pill, Color::Muted, cx));
         if let Some(ports) = bench.ports {
-            meta_pills.push(pill(format!("Web :{}", ports.webserver_port), Color::Muted, cx));
-            meta_pills.push(pill(
+            meta_pills.push(mono_pill(
+                format!("Web :{}", ports.webserver_port),
+                Color::Muted,
+                cx,
+            ));
+            meta_pills.push(mono_pill(
                 format!("SocketIO :{}", ports.socketio_port),
                 Color::Muted,
                 cx,
@@ -1189,20 +1546,30 @@ impl FrappeStudioDashboard {
         }
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .pb_3()
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_between()
                     .items_start()
-                    .gap_2()
+                    .gap_3()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(240.))
                             .gap_1()
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_wrap()
                                     .gap_2()
                                     .child(
                                         Label::new(bench.name.clone())
@@ -1211,6 +1578,7 @@ impl FrappeStudioDashboard {
                                     )
                                     .child(
                                         h_flex()
+                                            .flex_shrink_0()
                                             .gap_1()
                                             .px_2()
                                             .py_0p5()
@@ -1233,9 +1601,13 @@ impl FrappeStudioDashboard {
                             .child(
                                 h_flex()
                                     .id("bench-header-copy-path")
+                                    .w_full()
+                                    .min_w_0()
                                     .gap_1()
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text("Copy bench path to clipboard"))
+                                    .tooltip(Tooltip::text(format!(
+                                        "Copy bench path: {path_to_copy}"
+                                    )))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             path_to_copy.clone(),
@@ -1249,20 +1621,27 @@ impl FrappeStudioDashboard {
                                         });
                                     }))
                                     .child(
-                                        Label::new(bench.path.display().to_string())
-                                            .size(LabelSize::XSmall)
-                                            .color(Color::Muted),
+                                        div().flex_1().min_w_0().overflow_hidden().child(
+                                            Label::new(bench.path.display().to_string())
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted)
+                                                .buffer_font(cx)
+                                                .truncate_middle(),
+                                        ),
                                     )
                                     .child(
-                                        Icon::new(IconName::Copy)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
+                                        div().flex_shrink_0().child(
+                                            Icon::new(IconName::Copy)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        ),
                                     ),
                             )
-                            .child(h_flex().flex_wrap().gap_1().children(meta_pills)),
+                            .child(h_flex().w_full().flex_wrap().gap_1().children(meta_pills)),
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .flex_wrap()
                             .gap_1()
                             .when(!is_running, |bar| {
@@ -1317,7 +1696,9 @@ impl FrappeStudioDashboard {
                             .child(
                                 Button::new("bench-logs", "Logs")
                                     .style(ButtonStyle::Subtle)
-                                    .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
+                                    .start_icon(
+                                        Icon::new(IconName::Terminal).size(IconSize::Small),
+                                    )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let workspace = this.workspace.clone();
                                         this.store.update(cx, |store, cx| {
@@ -1343,7 +1724,8 @@ impl FrappeStudioDashboard {
                                             .as_ref()
                                             .map(|url| format!("Open {url}"))
                                             .unwrap_or_else(|| {
-                                                "Create a site before opening in browser".to_string()
+                                                "Create a site before opening in browser"
+                                                    .to_string()
                                             }),
                                     ))
                                     .on_click(move |_, _, cx| {
@@ -1356,6 +1738,7 @@ impl FrappeStudioDashboard {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
                     .gap_1()
                     .child(
@@ -1439,6 +1822,9 @@ impl FrappeStudioDashboard {
             .when_some(bench.diagnostic.clone(), |header, diag| {
                 header.child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
                         .gap_1p5()
                         .px_3()
                         .py_2()
@@ -1446,13 +1832,28 @@ impl FrappeStudioDashboard {
                         .border_1()
                         .border_color(cx.theme().colors().border_variant)
                         .bg(cx.theme().colors().surface_background)
-                        .child(Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning))
-                        .child(Label::new(diag).size(LabelSize::Small).color(Color::Warning)),
+                        .child(
+                            div().pt(px(2.)).flex_shrink_0().child(
+                                Icon::new(IconName::Warning)
+                                    .size(IconSize::Small)
+                                    .color(Color::Warning),
+                            ),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(diag)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Warning),
+                            ),
+                        ),
                 )
             })
             .when(!bench.port_conflicts.is_empty(), |header| {
                 header.child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
                         .gap_1p5()
                         .px_3()
                         .py_2()
@@ -1460,14 +1861,22 @@ impl FrappeStudioDashboard {
                         .border_1()
                         .border_color(cx.theme().colors().border_variant)
                         .bg(cx.theme().colors().surface_background)
-                        .child(Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning))
                         .child(
-                            Label::new(format!(
-                                "{} port conflict(s) detected — open Ports & Config to inspect or reassign.",
-                                bench.port_conflicts.len()
-                            ))
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
+                            div().pt(px(2.)).flex_shrink_0().child(
+                                Icon::new(IconName::Warning)
+                                    .size(IconSize::Small)
+                                    .color(Color::Warning),
+                            ),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(format!(
+                                    "{} port conflict(s) detected — open Ports & Config to inspect or reassign.",
+                                    bench.port_conflicts.len()
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                            ),
                         ),
                 )
             })
@@ -1478,10 +1887,15 @@ impl FrappeStudioDashboard {
         let is_default_port = bench.ports.is_none();
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .justify_between()
+                    .gap_2()
                     .child(
                         Label::new(format!("Sites ({})", bench.sites.len()))
                             .weight(gpui::FontWeight::SEMIBOLD),
@@ -1498,6 +1912,8 @@ impl FrappeStudioDashboard {
             )
             .child(if bench.sites.is_empty() {
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_6()
                     .gap_2()
                     .rounded_md()
@@ -1505,25 +1921,28 @@ impl FrappeStudioDashboard {
                     .border_color(cx.theme().colors().border_variant)
                     .bg(cx.theme().colors().surface_background)
                     .child(
-                        Label::new("No sites in this bench")
-                            .weight(gpui::FontWeight::SEMIBOLD),
+                        Label::new("No sites in this bench").weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new(if is_default_port {
-                            "Create a local site (such as site1.localhost). No webserver port is configured yet, so it will default to :8000.".to_string()
-                        } else {
-                            format!("Create a local site (such as site1.localhost) to serve it on port {effective_port}.")
-                        })
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                        div().w_full().min_w_0().child(
+                            Label::new(if is_default_port {
+                                "Create a local site (such as site1.localhost). No webserver port is configured yet, so it will default to :8000.".to_string()
+                            } else {
+                                format!("Create a local site (such as site1.localhost) to serve it on port {effective_port}.")
+                            })
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                        ),
                     )
                     .child(
-                        Button::new("sites-empty-create", "Create Site")
-                            .style(ButtonStyle::Filled)
-                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_drawer(ActiveDrawer::NewSite, window, cx);
-                            })),
+                        h_flex().child(
+                            Button::new("sites-empty-create", "Create Site")
+                                .style(ButtonStyle::Filled)
+                                .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_drawer(ActiveDrawer::NewSite, window, cx);
+                                })),
+                        ),
                     )
             } else {
                 let mut rows = Vec::with_capacity(bench.sites.len());
@@ -1531,39 +1950,13 @@ impl FrappeStudioDashboard {
                     rows.push(self.render_site_row(bench, site, cx));
                 }
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
                     .bg(cx.theme().colors().surface_background)
-                    .child(
-                        h_flex()
-                            .px_3()
-                            .py_1p5()
-                            .border_b_1()
-                            .border_color(cx.theme().colors().border_variant)
-                            .bg(cx.theme().colors().element_background)
-                            .child(
-                                div().w(px(220.)).child(
-                                    Label::new("SITE")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .child(
-                                div().w(px(120.)).child(
-                                    Label::new("MODE")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .child(
-                                div().flex_1().child(
-                                    Label::new("INSTALLED APPS")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            ),
-                    )
+                    .overflow_hidden()
                     .children(rows)
             })
     }
@@ -1592,15 +1985,22 @@ impl FrappeStudioDashboard {
         let site_for_drop = site.name.clone();
         let compact = self.density == UiDensity::Compact;
 
-        let apps_badge = match site.apps_status {
-            SiteAppsStatus::Idle => Label::new("—").size(LabelSize::XSmall).color(Color::Muted).into_any_element(),
-            SiteAppsStatus::Loading => Label::new("Loading apps…")
+        let apps_view = match site.apps_status {
+            SiteAppsStatus::Idle => Label::new("Apps not queried yet")
+                .size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .into_any_element(),
+            SiteAppsStatus::Loading => Label::new("Loading installed apps…")
                 .size(LabelSize::XSmall)
                 .color(Color::Muted)
                 .into_any_element(),
             SiteAppsStatus::DbOffline => h_flex()
                 .gap_1()
-                .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning))
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::XSmall)
+                        .color(Color::Warning),
+                )
                 .child(
                     Label::new("MariaDB offline")
                         .size(LabelSize::XSmall)
@@ -1609,60 +2009,76 @@ impl FrappeStudioDashboard {
                 .into_any_element(),
             SiteAppsStatus::Ok => {
                 let apps = site.installed_apps.as_deref().unwrap_or(&[]);
-                let count_label = format!(
-                    "{} {} ({})",
-                    apps.len(),
-                    if apps.len() == 1 { "app" } else { "apps" },
-                    apps.join(", ")
-                );
-                Label::new(count_label)
-                    .size(LabelSize::XSmall)
-                    .color(Color::Default)
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        Label::new(format!(
+                            "Installed ({}):",
+                            apps.len()
+                        ))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                    )
+                    .children(apps.iter().map(|name| mono_pill(name.clone(), Color::Default, cx)))
                     .into_any_element()
             }
         };
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .px_3()
             .py(if compact { px(8.) } else { px(12.) })
-            .gap_1p5()
+            .gap_2()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
                     .gap_2()
                     .child(
-                        div().w(px(220.)).child(
-                            h_flex()
-                                .id(SharedString::from(format!("site-link-{}", site.name)))
-                                .gap_1()
-                                .cursor_pointer()
-                                .tooltip(Tooltip::text(format!("Open {url}")))
-                                .on_click(move |_, _, cx| {
-                                    cx.open_url(&url_link);
-                                })
-                                .child(
-                                    Label::new(format!("{}:{port}", site.name))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Accent)
-                                        .weight(gpui::FontWeight::MEDIUM),
-                                )
-                                .child(
-                                    Icon::new(IconName::ArrowUpRight)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Accent),
-                                ),
-                        ),
+                        h_flex()
+                            .id(SharedString::from(format!("site-link-{}", site.name)))
+                            .gap_1()
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(format!("Open {url}")))
+                            .on_click(move |_, _, cx| {
+                                cx.open_url(&url_link);
+                            })
+                            .child(
+                                Icon::new(IconName::ToolWeb)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Accent),
+                            )
+                            .child(
+                                Label::new(format!("{}:{port}", site.name))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Accent)
+                                    .buffer_font(cx)
+                                    .weight(gpui::FontWeight::MEDIUM),
+                            )
+                            .child(
+                                Icon::new(IconName::ArrowUpRight)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Accent),
+                            ),
                     )
-                    .child(div().w(px(120.)).child(if site.developer_mode {
-                        pill("developer_mode", Color::Accent, cx)
+                    .child(if site.developer_mode {
+                        mono_pill("developer_mode", Color::Accent, cx)
                     } else {
                         pill("production", Color::Muted, cx)
-                    }))
-                    .child(div().flex_1().min_w_0().child(apps_badge)),
+                    }),
             )
+            .child(div().w_full().min_w_0().child(apps_view))
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
                     .gap_1()
                     .child(
@@ -1815,10 +2231,16 @@ impl FrappeStudioDashboard {
         }
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_between()
+                    .gap_2()
                     .child(
                         Label::new(format!("Apps ({})", bench.apps.len()))
                             .weight(gpui::FontWeight::SEMIBOLD),
@@ -1830,7 +2252,9 @@ impl FrappeStudioDashboard {
                                 Button::new("apps-get", "Get App")
                                     .style(ButtonStyle::Subtle)
                                     .size(ButtonSize::Compact)
-                                    .start_icon(Icon::new(IconName::Download).size(IconSize::XSmall))
+                                    .start_icon(
+                                        Icon::new(IconName::Download).size(IconSize::XSmall),
+                                    )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_drawer(ActiveDrawer::GetApp, window, cx);
                                     })),
@@ -1848,51 +2272,20 @@ impl FrappeStudioDashboard {
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
                     .bg(cx.theme().colors().surface_background)
-                    .child(
-                        h_flex()
-                            .px_3()
-                            .py_1p5()
-                            .border_b_1()
-                            .border_color(cx.theme().colors().border_variant)
-                            .bg(cx.theme().colors().element_background)
-                            .child(
-                                div().w(px(180.)).child(
-                                    Label::new("APP")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .child(
-                                div().w(px(110.)).child(
-                                    Label::new("BRANCH")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .child(
-                                div().w(px(100.)).child(
-                                    Label::new("VERSION")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .child(
-                                div().flex_1().child(
-                                    Label::new("INSTALLED ON")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            ),
-                    )
+                    .overflow_hidden()
                     .children(rows),
             )
             .when(!has_custom_apps, |section| {
                 section.child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .p_4()
                         .gap_1p5()
                         .rounded_md()
@@ -1904,9 +2297,11 @@ impl FrappeStudioDashboard {
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .child(
-                            Label::new("Only the core frappe framework is in this bench. Scaffold a custom app or install one from a Git repository.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().w_full().min_w_0().child(
+                                Label::new("Only the core frappe framework is in this bench. Scaffold a custom app or install one from a Git repository.")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                         ),
                 )
             })
@@ -1956,6 +2351,8 @@ impl FrappeStudioDashboard {
         let compact = self.density == UiDensity::Compact;
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .px_3()
             .py(if compact { px(8.) } else { px(12.) })
             .gap_1p5()
@@ -1963,37 +2360,45 @@ impl FrappeStudioDashboard {
             .border_color(cx.theme().colors().border_variant)
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
                     .gap_2()
                     .child(
                         h_flex()
-                            .w(px(180.))
-                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Box)
+                                    .size(IconSize::XSmall)
+                                    .color(if is_core { Color::Accent } else { Color::Muted }),
+                            )
                             .child(
                                 Label::new(app.name.clone())
                                     .size(LabelSize::Small)
-                                    .weight(gpui::FontWeight::MEDIUM),
+                                    .buffer_font(cx)
+                                    .weight(gpui::FontWeight::SEMIBOLD),
                             )
-                            .when(is_core, |row| row.child(pill("Core", Color::Accent, cx))),
+                            .when(is_core, |row| row.child(pill("Core", Color::Accent, cx)))
+                            .when_some(app.branch.clone(), |row, branch| {
+                                row.child(mono_pill(branch, Color::Muted, cx))
+                            })
+                            .when_some(app.version.clone(), |row, version| {
+                                row.child(mono_pill(format!("v{version}"), Color::Muted, cx))
+                            }),
                     )
-                    .child(
-                        div().w(px(110.)).child(
-                            Label::new(app.branch.as_deref().unwrap_or("—").to_string())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(
-                        div().w(px(100.)).child(
-                            Label::new(app.version.as_deref().unwrap_or("—").to_string())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(div().flex_1().child(if !blocking_sites.is_empty() {
+                    .child(if !blocking_sites.is_empty() {
                         h_flex()
                             .flex_wrap()
                             .gap_1()
-                            .children(blocking_sites.iter().map(|site| pill(site.clone(), Color::Default, cx)))
+                            .children(
+                                blocking_sites
+                                    .iter()
+                                    .map(|site| mono_pill(site.clone(), Color::Default, cx)),
+                            )
                             .into_any_element()
                     } else if has_offline {
                         Label::new("MariaDB offline")
@@ -2006,14 +2411,15 @@ impl FrappeStudioDashboard {
                             .color(Color::Muted)
                             .into_any_element()
                     } else {
-                        Label::new("Not installed")
+                        Label::new("Not installed on any site")
                             .size(LabelSize::XSmall)
                             .color(Color::Muted)
                             .into_any_element()
-                    })),
+                    }),
             )
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
                     .gap_1()
                     .child(
@@ -2054,7 +2460,10 @@ impl FrappeStudioDashboard {
                             let app_site_op = app.name.clone();
 
                             Button::new(
-                                SharedString::from(format!("app-site-{}-{}", app.name, site.name)),
+                                SharedString::from(format!(
+                                    "app-site-{}-{}",
+                                    app.name, site.name
+                                )),
                                 if is_installed {
                                     format!("Uninstall from {}", site.name)
                                 } else {
@@ -2116,7 +2525,13 @@ impl FrappeStudioDashboard {
                     }),
             )
             .when_some(blocking_note, |row, note| {
-                row.child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted))
+                row.child(
+                    div().w_full().min_w_0().child(
+                        Label::new(note)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+                )
             })
             .into_any_element()
     }
@@ -2129,11 +2544,15 @@ impl FrappeStudioDashboard {
         let current_override = bench.node_version_override.clone();
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_3()
             .child(Label::new("Ports & Config").weight(gpui::FontWeight::SEMIBOLD))
             .when(!bench.port_conflicts.is_empty(), |section| {
                 section.child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .p_3()
                         .gap_1()
                         .rounded_md()
@@ -2155,14 +2574,16 @@ impl FrappeStudioDashboard {
                                 ),
                         )
                         .children(bench.port_conflicts.iter().map(|conflict| {
-                            Label::new(format!("• {conflict}"))
-                                .size(LabelSize::Small)
-                                .color(Color::Warning)
+                            div().w_full().min_w_0().child(
+                                Label::new(format!("• {conflict}"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Warning),
+                            )
                         })),
                 )
             })
             .child(
-                h_flex().flex_wrap().gap_2().children([
+                h_flex().w_full().flex_wrap().gap_2().children([
                     config_stat_card(
                         "webserver_port",
                         bench
@@ -2208,6 +2629,8 @@ impl FrappeStudioDashboard {
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_3()
                     .gap_3()
                     .rounded_md()
@@ -2216,34 +2639,44 @@ impl FrappeStudioDashboard {
                     .bg(cx.theme().colors().surface_background)
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
                             .justify_between()
+                            .items_center()
                             .gap_2()
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w(px(220.))
                                     .gap_0p5()
                                     .child(
                                         Label::new("Isolate bench ports")
                                             .weight(gpui::FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        Label::new("Writes timestamped .bak backups of common_site_config.json and Procfile before assigning a free 4-port block.")
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
+                                        div().w_full().min_w_0().child(
+                                            Label::new("Writes timestamped .bak backups of common_site_config.json and Procfile before assigning a free 4-port block.")
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
                                     ),
                             )
                             .child(
-                                Button::new("config-reassign-ports", "Reassign Ports")
-                                    .style(ButtonStyle::Subtle)
-                                    .disabled(bench.status.is_running())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.reassign_ports_action(
-                                                bench_for_reassign.clone(),
-                                                cx,
-                                            );
-                                        });
-                                    })),
+                                div().flex_shrink_0().child(
+                                    Button::new("config-reassign-ports", "Reassign Ports")
+                                        .style(ButtonStyle::Subtle)
+                                        .disabled(bench.status.is_running())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.active_tab = DashboardTab::Activity;
+                                            this.store.update(cx, |store, cx| {
+                                                store.reassign_ports_action(
+                                                    bench_for_reassign.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        })),
+                                ),
                             ),
                     )
                     .child(
@@ -2254,44 +2687,53 @@ impl FrappeStudioDashboard {
                     )
                     .child(
                         v_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap_2()
                             .child(
                                 Label::new("Node Version Override")
                                     .weight(gpui::FontWeight::SEMIBOLD),
                             )
                             .child(
-                                Label::new(format!(
-                                    "Active binary: {}",
-                                    bench
-                                        .node_path
-                                        .as_ref()
-                                        .map(|path| path.display().to_string())
-                                        .unwrap_or_else(|| "System PATH default".to_string())
-                                ))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
+                                div().w_full().min_w_0().child(
+                                    Label::new(format!(
+                                        "Active binary: {}",
+                                        bench
+                                            .node_path
+                                            .as_ref()
+                                            .map(|path| path.display().to_string())
+                                            .unwrap_or_else(|| "System PATH default".to_string())
+                                    ))
+                                    .size(LabelSize::XSmall)
+                                    .buffer_font(cx)
+                                    .color(Color::Muted),
+                                ),
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .flex_wrap()
                                     .gap_1()
                                     .child(
-                                        Button::new("node-preset-auto", "Auto (Procfile / System)")
-                                            .style(if current_override.is_none() {
-                                                ButtonStyle::Filled
-                                            } else {
-                                                ButtonStyle::Subtle
-                                            })
-                                            .size(ButtonSize::Compact)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.store.update(cx, |store, cx| {
-                                                    store.set_node_override(
-                                                        bench_for_node_auto.clone(),
-                                                        None,
-                                                        cx,
-                                                    );
-                                                });
-                                            })),
+                                        Button::new(
+                                            "node-preset-auto",
+                                            "Auto (Procfile / System)",
+                                        )
+                                        .style(if current_override.is_none() {
+                                            ButtonStyle::Filled
+                                        } else {
+                                            ButtonStyle::Subtle
+                                        })
+                                        .size(ButtonSize::Compact)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |store, cx| {
+                                                store.set_node_override(
+                                                    bench_for_node_auto.clone(),
+                                                    None,
+                                                    cx,
+                                                );
+                                            });
+                                        })),
                                     )
                                     .children(NODE_VERSION_PRESETS.iter().map(|version| {
                                         let is_active =
@@ -2321,24 +2763,38 @@ impl FrappeStudioDashboard {
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().child(self.inputs.node_override.clone()))
                                     .child(
-                                        Button::new("save-node-override", "Apply Custom")
-                                            .style(ButtonStyle::Subtle)
-                                            .size(ButtonSize::Compact)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let value = non_empty(
-                                                    this.inputs.node_override.read(cx).text(cx),
-                                                );
-                                                this.store.update(cx, |store, cx| {
-                                                    store.set_node_override(
-                                                        bench_for_node_save.clone(),
-                                                        value,
-                                                        cx,
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.))
+                                            .child(self.inputs.node_override.clone()),
+                                    )
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Button::new("save-node-override", "Apply Custom")
+                                                .style(ButtonStyle::Subtle)
+                                                .size(ButtonSize::Compact)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let value = non_empty(
+                                                        this.inputs
+                                                            .node_override
+                                                            .read(cx)
+                                                            .text(cx),
                                                     );
-                                                });
-                                            })),
+                                                    this.store.update(cx, |store, cx| {
+                                                        store.set_node_override(
+                                                            bench_for_node_save.clone(),
+                                                            value,
+                                                            cx,
+                                                        );
+                                                    });
+                                                })),
+                                        ),
                                     ),
                             ),
                     )
@@ -2350,34 +2806,46 @@ impl FrappeStudioDashboard {
                     )
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
                             .justify_between()
+                            .items_center()
                             .gap_2()
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w(px(220.))
                                     .gap_0p5()
                                     .child(
                                         Label::new("Python Debugger (.zed/debug.json)")
                                             .weight(gpui::FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        Label::new("Generates a Benchpress Debugpy launch profile targeting this bench's env/bin/python and webserver_port.")
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
+                                        div().w_full().min_w_0().child(
+                                            Label::new("Generates a Benchpress Debugpy launch profile targeting this bench's env/bin/python and webserver_port.")
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
                                     ),
                             )
                             .child(
-                                Button::new("config-generate-debug", "Setup Debugger")
-                                    .style(ButtonStyle::Filled)
-                                    .size(ButtonSize::Compact)
-                                    .start_icon(Icon::new(IconName::Debug).size(IconSize::XSmall))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.store.update(cx, |store, cx| {
-                                            store.setup_debugger_action(
-                                                bench_for_debugger.clone(),
-                                                cx,
-                                            );
-                                        });
-                                    })),
+                                div().flex_shrink_0().child(
+                                    Button::new("config-generate-debug", "Setup Debugger")
+                                        .style(ButtonStyle::Filled)
+                                        .size(ButtonSize::Compact)
+                                        .start_icon(
+                                            Icon::new(IconName::Debug).size(IconSize::XSmall),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |store, cx| {
+                                                store.setup_debugger_action(
+                                                    bench_for_debugger.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        })),
+                                ),
                             ),
                     ),
             )
@@ -2390,10 +2858,15 @@ impl FrappeStudioDashboard {
         let bench_for_cache = bench.realpath.clone();
 
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .justify_between()
+                    .gap_2()
                     .child(
                         Label::new(format!("Activity ({})", operations.len()))
                             .weight(gpui::FontWeight::SEMIBOLD),
@@ -2411,6 +2884,8 @@ impl FrappeStudioDashboard {
             )
             .child(if operations.is_empty() {
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_6()
                     .gap_2()
                     .rounded_md()
@@ -2421,24 +2896,34 @@ impl FrappeStudioDashboard {
                         Label::new("No activity recorded yet").weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new("Streaming logs for migrations, asset builds, cache clears, backups, and app commands appear here.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        div().w_full().min_w_0().child(
+                            Label::new("Streaming logs for migrations, asset builds, cache clears, backups, and app commands appear here.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                     )
                     .child(
                         h_flex()
+                            .w_full()
+                            .flex_wrap()
                             .gap_1p5()
                             .child(
                                 Button::new("act-quick-migrate", "Migrate All")
                                     .style(ButtonStyle::Subtle)
                                     .size(ButtonSize::Compact)
-                                    .start_icon(Icon::new(IconName::RotateCw).size(IconSize::XSmall))
+                                    .start_icon(
+                                        Icon::new(IconName::RotateCw).size(IconSize::XSmall),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |store, cx| {
                                             store.run_bench_cli_action(
                                                 bench_for_migrate.clone(),
                                                 "Migrate all sites",
-                                                vec!["--site".into(), "all".into(), "migrate".into()],
+                                                vec![
+                                                    "--site".into(),
+                                                    "all".into(),
+                                                    "migrate".into(),
+                                                ],
                                                 cx,
                                             );
                                         });
@@ -2469,7 +2954,11 @@ impl FrappeStudioDashboard {
                                             store.run_bench_cli_action(
                                                 bench_for_cache.clone(),
                                                 "Clear cache",
-                                                vec!["--site".into(), "all".into(), "clear-cache".into()],
+                                                vec![
+                                                    "--site".into(),
+                                                    "all".into(),
+                                                    "clear-cache".into(),
+                                                ],
                                                 cx,
                                             );
                                         });
@@ -2478,6 +2967,8 @@ impl FrappeStudioDashboard {
                     )
             } else {
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_2()
                     .children(operations.iter().map(|entry| render_operation_card(entry, cx)))
             })
@@ -2492,6 +2983,8 @@ fn render_operation_card(entry: &ActivityEntry, cx: &App) -> gpui::AnyElement {
     };
 
     v_flex()
+        .w_full()
+        .min_w_0()
         .p_3()
         .gap_1p5()
         .rounded_md()
@@ -2500,10 +2993,14 @@ fn render_operation_card(entry: &ActivityEntry, cx: &App) -> gpui::AnyElement {
         .bg(cx.theme().colors().surface_background)
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .justify_between()
                 .gap_2()
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_1p5()
                         .child(
                             Label::new(entry.operation.clone())
@@ -2511,30 +3008,43 @@ fn render_operation_card(entry: &ActivityEntry, cx: &App) -> gpui::AnyElement {
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .when_some(entry.bench_name.clone(), |row, name| {
-                            row.child(pill(name, Color::Muted, cx))
+                            row.child(mono_pill(name, Color::Muted, cx))
                         })
                         .child(pill(entry.status.label(), status_color, cx)),
                 )
                 .child(
                     Label::new(entry.updated_at.clone())
                         .size(LabelSize::XSmall)
+                        .buffer_font(cx)
                         .color(Color::Muted),
                 ),
         )
         .when_some(entry.message.clone(), |card, message| {
-            card.child(Label::new(message).size(LabelSize::XSmall).color(status_color))
+            card.child(
+                div().w_full().min_w_0().child(
+                    Label::new(message)
+                        .size(LabelSize::XSmall)
+                        .color(status_color),
+                ),
+            )
         })
         .when(!entry.output_lines.is_empty(), |card| {
             card.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_2()
                     .gap_0p5()
                     .rounded_sm()
                     .bg(cx.theme().colors().editor_background)
+                    .overflow_hidden()
                     .children(entry.output_lines.iter().map(|line| {
-                        Label::new(line.clone())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Default)
+                        div().w_full().min_w_0().child(
+                            Label::new(line.clone())
+                                .size(LabelSize::XSmall)
+                                .buffer_font(cx)
+                                .color(Color::Default),
+                        )
                     })),
             )
         })
@@ -2543,6 +3053,7 @@ fn render_operation_card(entry: &ActivityEntry, cx: &App) -> gpui::AnyElement {
 
 fn pill(text: impl Into<SharedString>, color: Color, cx: &App) -> gpui::AnyElement {
     div()
+        .flex_shrink_0()
         .px_1p5()
         .py_0p5()
         .rounded_sm()
@@ -2553,8 +3064,27 @@ fn pill(text: impl Into<SharedString>, color: Color, cx: &App) -> gpui::AnyEleme
         .into_any_element()
 }
 
+fn mono_pill(text: impl Into<SharedString>, color: Color, cx: &App) -> gpui::AnyElement {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .bg(cx.theme().colors().element_background)
+        .child(
+            Label::new(text)
+                .size(LabelSize::XSmall)
+                .buffer_font(cx)
+                .color(color),
+        )
+        .into_any_element()
+}
+
 fn config_stat_card(label: &str, value: String, cx: &App) -> gpui::AnyElement {
     v_flex()
+        .flex_1()
         .min_w(px(140.))
         .p_3()
         .gap_1()
@@ -2565,11 +3095,13 @@ fn config_stat_card(label: &str, value: String, cx: &App) -> gpui::AnyElement {
         .child(
             Label::new(label.to_string())
                 .size(LabelSize::XSmall)
+                .buffer_font(cx)
                 .color(Color::Muted),
         )
         .child(
             Label::new(value)
                 .size(LabelSize::Large)
+                .buffer_font(cx)
                 .weight(gpui::FontWeight::SEMIBOLD),
         )
         .into_any_element()
@@ -2609,19 +3141,20 @@ impl Render for FrappeStudioDashboard {
         let busy_label = store.busy_label.clone();
         let ops_count = store.operations.len();
 
-        let tab_button = |id: &'static str, label: String, tab: DashboardTab, cx: &mut Context<Self>| {
-            let active = self.active_tab == tab;
-            Button::new(id, label)
-                .style(if active {
-                    ButtonStyle::Filled
-                } else {
-                    ButtonStyle::Subtle
-                })
-                .size(ButtonSize::Compact)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_active_tab(tab, cx);
-                }))
-        };
+        let tab_button =
+            |id: &'static str, label: String, tab: DashboardTab, cx: &mut Context<Self>| {
+                let active = self.active_tab == tab;
+                Button::new(id, label)
+                    .style(if active {
+                        ButtonStyle::Filled
+                    } else {
+                        ButtonStyle::Subtle
+                    })
+                    .size(ButtonSize::Compact)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_active_tab(tab, cx);
+                    }))
+            };
 
         let drawer = self.render_drawer(selected_bench.as_ref(), cx);
 
@@ -2630,154 +3163,194 @@ impl Render for FrappeStudioDashboard {
             .key_context("FrappeStudioDashboard")
             .track_focus(&self.focus_handle)
             .size_full()
+            .overflow_hidden()
             .bg(cx.theme().colors().editor_background)
             .child(self.render_left_rail(cx))
             .child(
-                v_flex()
+                div()
                     .id("frappe-studio-detail")
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
-                    .p_4()
-                    .gap_3()
-                    .when_some(notice, |pane, (message, level)| {
-                        let color = match level {
-                            NoticeLevel::Success => Color::Success,
-                            NoticeLevel::Warning => Color::Warning,
-                            NoticeLevel::Error => Color::Error,
-                            NoticeLevel::Info => Color::Default,
-                        };
-                        pane.child(
-                            h_flex()
-                                .justify_between()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(cx.theme().colors().border_variant)
-                                .bg(cx.theme().colors().surface_background)
-                                .child(Label::new(message).size(LabelSize::Small).color(color))
-                                .child(
-                                    Button::new("dismiss-notice", "Dismiss")
-                                        .style(ButtonStyle::Subtle)
-                                        .size(ButtonSize::Compact)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.store.update(cx, |store, cx| {
-                                                store.clear_notice(cx);
-                                            });
-                                        })),
-                                ),
-                        )
-                    })
-                    .when(is_busy, |pane| {
-                        pane.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(cx.theme().colors().element_background)
-                                .child(
-                                    Label::new(format!(
-                                        "Running: {}…",
-                                        busy_label.as_deref().unwrap_or("operation")
-                                    ))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Accent),
-                                ),
-                        )
-                    })
-                    .when_some(drawer, |pane, drawer_el| pane.child(drawer_el))
-                    .child(match selected_bench {
-                        None => v_flex()
-                            .p_6()
-                            .gap_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().colors().border_variant)
-                            .bg(cx.theme().colors().surface_background)
-                            .child(
-                                Label::new("No bench selected")
-                                    .size(LabelSize::Large)
-                                    .weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                Label::new("Initialize a new isolated Frappe bench with dedicated ports, or register an existing bench directory from disk.")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                h_flex()
+                    .overflow_x_hidden()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .p_4()
+                            .gap_3()
+                            .when_some(notice, |pane, (message, level)| {
+                                let color = match level {
+                                    NoticeLevel::Success => Color::Success,
+                                    NoticeLevel::Warning => Color::Warning,
+                                    NoticeLevel::Error => Color::Error,
+                                    NoticeLevel::Info => Color::Default,
+                                };
+                                pane.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(cx.theme().colors().border_variant)
+                                        .bg(cx.theme().colors().surface_background)
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Label::new(message)
+                                                    .size(LabelSize::Small)
+                                                    .color(color),
+                                            ),
+                                        )
+                                        .child(
+                                            div().flex_shrink_0().child(
+                                                Button::new("dismiss-notice", "Dismiss")
+                                                    .style(ButtonStyle::Subtle)
+                                                    .size(ButtonSize::Compact)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.store.update(cx, |store, cx| {
+                                                            store.clear_notice(cx);
+                                                        });
+                                                    })),
+                                            ),
+                                        ),
+                                )
+                            })
+                            .when(is_busy, |pane| {
+                                pane.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(cx.theme().colors().element_background)
+                                        .child(
+                                            Label::new(format!(
+                                                "Running: {}…",
+                                                busy_label.as_deref().unwrap_or("operation")
+                                            ))
+                                            .size(LabelSize::Small)
+                                            .color(Color::Accent),
+                                        ),
+                                )
+                            })
+                            .when_some(drawer, |pane, drawer_el| pane.child(drawer_el))
+                            .child(match selected_bench {
+                                None => v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .p_6()
                                     .gap_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().colors().border_variant)
+                                    .bg(cx.theme().colors().surface_background)
                                     .child(
-                                        Button::new("empty-create-bench", "Create Bench")
-                                            .style(ButtonStyle::Filled)
-                                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_drawer(ActiveDrawer::NewBench, window, cx);
-                                            })),
+                                        Label::new("No bench selected")
+                                            .size(LabelSize::Large)
+                                            .weight(gpui::FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        Button::new("empty-add-bench", "Add Existing Bench")
-                                            .style(ButtonStyle::Subtle)
-                                            .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_drawer(
-                                                    ActiveDrawer::AddExistingBench,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            )
-                            .into_any_element(),
-                        Some(bench) => v_flex()
-                            .gap_3()
-                            .child(self.render_bench_header(&bench, cx))
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .child(tab_button(
-                                        "tab-sites",
-                                        format!("Sites ({})", bench.sites.len()),
-                                        DashboardTab::Sites,
-                                        cx,
-                                    ))
-                                    .child(tab_button(
-                                        "tab-apps",
-                                        format!("Apps ({})", bench.apps.len()),
-                                        DashboardTab::Apps,
-                                        cx,
-                                    ))
-                                    .child(tab_button(
-                                        "tab-config",
-                                        "Ports & Config".to_string(),
-                                        DashboardTab::Config,
-                                        cx,
-                                    ))
-                                    .child(tab_button(
-                                        "tab-activity",
-                                        format!("Activity ({ops_count})"),
-                                        DashboardTab::Activity,
-                                        cx,
-                                    )),
-                            )
-                            .child(match self.active_tab {
-                                DashboardTab::Sites => {
-                                    self.render_sites_tab(&bench, cx).into_any_element()
-                                }
-                                DashboardTab::Apps => {
-                                    self.render_apps_tab(&bench, cx).into_any_element()
-                                }
-                                DashboardTab::Config => {
-                                    self.render_config_tab(&bench, cx).into_any_element()
-                                }
-                                DashboardTab::Activity => {
-                                    self.render_activity_tab(&bench, cx).into_any_element()
-                                }
-                            })
-                            .into_any_element(),
-                    }),
+                                        div().w_full().min_w_0().child(
+                                            Label::new("Initialize a new isolated Frappe bench with dedicated ports, or register an existing bench directory from disk.")
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .flex_wrap()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("empty-create-bench", "Create Bench")
+                                                    .style(ButtonStyle::Filled)
+                                                    .start_icon(
+                                                        Icon::new(IconName::Plus)
+                                                            .size(IconSize::Small),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_drawer(
+                                                            ActiveDrawer::NewBench,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(
+                                                    "empty-add-bench",
+                                                    "Add Existing Bench…",
+                                                )
+                                                .style(ButtonStyle::Subtle)
+                                                .start_icon(
+                                                    Icon::new(IconName::Folder)
+                                                        .size(IconSize::Small),
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.pick_and_add_existing_bench(window, cx);
+                                                })),
+                                            ),
+                                    )
+                                    .into_any_element(),
+                                Some(bench) => v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_3()
+                                    .child(self.render_bench_header(&bench, cx))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .flex_wrap()
+                                            .gap_1p5()
+                                            .child(tab_button(
+                                                "tab-sites",
+                                                format!("Sites ({})", bench.sites.len()),
+                                                DashboardTab::Sites,
+                                                cx,
+                                            ))
+                                            .child(tab_button(
+                                                "tab-apps",
+                                                format!("Apps ({})", bench.apps.len()),
+                                                DashboardTab::Apps,
+                                                cx,
+                                            ))
+                                            .child(tab_button(
+                                                "tab-config",
+                                                "Ports & Config".to_string(),
+                                                DashboardTab::Config,
+                                                cx,
+                                            ))
+                                            .child(tab_button(
+                                                "tab-activity",
+                                                format!("Activity ({ops_count})"),
+                                                DashboardTab::Activity,
+                                                cx,
+                                            )),
+                                    )
+                                    .child(match self.active_tab {
+                                        DashboardTab::Sites => {
+                                            self.render_sites_tab(&bench, cx).into_any_element()
+                                        }
+                                        DashboardTab::Apps => {
+                                            self.render_apps_tab(&bench, cx).into_any_element()
+                                        }
+                                        DashboardTab::Config => {
+                                            self.render_config_tab(&bench, cx).into_any_element()
+                                        }
+                                        DashboardTab::Activity => {
+                                            self.render_activity_tab(&bench, cx).into_any_element()
+                                        }
+                                    })
+                                    .into_any_element(),
+                            }),
+                    ),
             )
     }
 }
