@@ -1214,9 +1214,11 @@ impl FrappeStudioDashboard {
                     .border_color(cx.theme().colors().border_variant)
                     .child(Label::new("No sites in this bench yet.").color(Color::Muted))
             } else {
-                v_flex()
-                    .gap_2()
-                    .children(bench.sites.iter().map(|site| self.render_site_card(bench, site, cx)))
+                let mut cards = Vec::with_capacity(bench.sites.len());
+                for site in &bench.sites {
+                    cards.push(self.render_site_card(bench, site, cx));
+                }
+                v_flex().gap_2().children(cards)
             })
     }
 
@@ -1225,7 +1227,7 @@ impl FrappeStudioDashboard {
         bench: &BenchInfo,
         site: &SiteInfo,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let url = site_browser_url(&site.name, bench.ports);
         let bench_for_open = bench.clone();
         let site_for_open = site.name.clone();
@@ -1299,12 +1301,9 @@ impl FrappeStudioDashboard {
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
                         .start_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.read(cx).open_site_in_browser(
-                                &bench_for_open,
-                                &site_for_open,
-                                cx,
-                            );
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let target_url = site_browser_url(&site_for_open, bench_for_open.ports);
+                            cx.open_url(&target_url);
                         })),
                     ),
             )
@@ -1448,6 +1447,7 @@ impl FrappeStudioDashboard {
                         })),
                     ),
             )
+            .into_any_element()
     }
 
     fn render_apps_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1482,9 +1482,13 @@ impl FrappeStudioDashboard {
                             ),
                     ),
             )
-            .child(v_flex().gap_2().children(bench.apps.iter().map(|app| {
-                self.render_app_card(bench, app, cx)
-            })))
+            .child({
+                let mut cards = Vec::with_capacity(bench.apps.len());
+                for app in &bench.apps {
+                    cards.push(self.render_app_card(bench, app, cx));
+                }
+                v_flex().gap_2().children(cards)
+            })
     }
 
     fn render_app_card(
@@ -1492,7 +1496,7 @@ impl FrappeStudioDashboard {
         bench: &BenchInfo,
         app: &AppInfo,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let app_folder = app.path.clone();
         let app_name = app.name.clone();
         let bench_path = bench.realpath.clone();
@@ -1649,6 +1653,7 @@ impl FrappeStudioDashboard {
                     },
                 )))
             })
+            .into_any_element()
     }
 
     fn render_config_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {

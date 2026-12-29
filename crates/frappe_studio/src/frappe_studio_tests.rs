@@ -1,8 +1,8 @@
-use std::fs;
+use std::fs as std_fs;
 use std::path::Path;
 
 use fs::FakeFs;
-use gpui::{AppContext as _, Entity, TestAppContext};
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use workspace::{Workspace, dock::Panel as _};
@@ -24,33 +24,33 @@ fn init_test(cx: &mut TestAppContext) {
 
 fn create_fixture_bench(root: &Path, name: &str) -> std::path::PathBuf {
     let bench = root.join(name);
-    fs::create_dir_all(bench.join("sites/demo.localhost")).unwrap();
-    fs::create_dir_all(bench.join("apps/frappe/frappe")).unwrap();
-    fs::create_dir_all(bench.join("apps/frappe/.git")).unwrap();
-    fs::create_dir_all(bench.join("env/bin")).unwrap();
-    fs::write(bench.join("env/bin/python"), "").unwrap();
-    fs::write(
+    std_fs::create_dir_all(bench.join("sites/demo.localhost")).unwrap();
+    std_fs::create_dir_all(bench.join("apps/frappe/frappe")).unwrap();
+    std_fs::create_dir_all(bench.join("apps/frappe/.git")).unwrap();
+    std_fs::create_dir_all(bench.join("env/bin")).unwrap();
+    std_fs::write(bench.join("env/bin/python"), "").unwrap();
+    std_fs::write(
         bench.join("apps/frappe/.git/HEAD"),
         "ref: refs/heads/version-16\n",
     )
     .unwrap();
-    fs::write(
+    std_fs::write(
         bench.join("apps/frappe/frappe/__init__.py"),
         "__version__ = '16.1.0'\n",
     )
     .unwrap();
-    fs::write(bench.join("sites/apps.txt"), "frappe\n").unwrap();
-    fs::write(
+    std_fs::write(bench.join("sites/apps.txt"), "frappe\n").unwrap();
+    std_fs::write(
         bench.join("sites/common_site_config.json"),
         r#"{"webserver_port": 8005, "socketio_port": 9005, "redis_queue": "redis://127.0.0.1:11005", "redis_cache": "redis://127.0.0.1:13005", "dns_multitenant": true}"#,
     )
     .unwrap();
-    fs::write(
+    std_fs::write(
         bench.join("sites/demo.localhost/site_config.json"),
         r#"{"developer_mode": 1}"#,
     )
     .unwrap();
-    fs::write(
+    std_fs::write(
         bench.join("Procfile"),
         "redis_cache: redis-server config/redis_cache.conf\nweb: bench serve --port 8005\n",
     )
@@ -129,7 +129,7 @@ async fn panel_discovers_benches_and_opens_dashboard(cx: &mut TestAppContext) {
 
     let debug_json = bench_path.join(".zed/debug.json");
     assert!(debug_json.is_file(), "expected .zed/debug.json to be written");
-    let debug_content = fs::read_to_string(&debug_json).unwrap();
+    let debug_content = std_fs::read_to_string(&debug_json).unwrap();
     assert!(debug_content.contains("Frappe: Debug erp-bench"));
     assert!(debug_content.contains("8005"));
 }

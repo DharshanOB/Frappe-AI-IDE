@@ -33,7 +33,7 @@ use frappe_studio_core::{
     },
 };
 use fs::Fs;
-use gpui::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
 use project::Project;
 use settings::{
     ContextServerCommand, ContextServerSettingsContent, DockSide, FrappeStudioMariadbAuthMode,

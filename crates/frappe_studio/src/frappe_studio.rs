@@ -200,7 +200,7 @@ impl FrappeStudioPanel {
             .log_err();
     }
 
-    fn render_bench_row(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_bench_row(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bench_path = bench.realpath.clone();
         let bench_for_select = bench.realpath.clone();
         let bench_for_start = bench.realpath.clone();
@@ -342,6 +342,7 @@ impl FrappeStudioPanel {
                 )
             })
             .when(bench_path.as_os_str().is_empty(), |card| card)
+            .into_any_element()
     }
 }
 
@@ -472,9 +473,11 @@ impl Render for FrappeStudioPanel {
                                     .color(Color::Muted),
                             )
                     } else {
-                        v_flex()
-                            .gap_1p5()
-                            .children(benches.iter().map(|bench| self.render_bench_row(bench, cx)))
+                        let mut rows = Vec::with_capacity(benches.len());
+                        for bench in &benches {
+                            rows.push(self.render_bench_row(bench, cx));
+                        }
+                        v_flex().gap_1p5().children(rows)
                     }),
             )
     }
