@@ -8,8 +8,9 @@ use settings::{Settings as _, SettingsStore};
 use workspace::{Workspace, dock::Panel as _};
 
 use crate::{
-    FrappeStudioDashboard, FrappeStudioPanel, FrappeStudioSettings, StudioStore,
-    dashboard::DashboardTab, open_dashboard,
+    DashboardDrawerTarget, DashboardNavigation, DashboardTab, FrappeStudioDashboard,
+    FrappeStudioPanel, FrappeStudioSettings, StudioStore, open_dashboard_with, shorten_branch,
+    shorten_version,
 };
 
 fn init_test(cx: &mut TestAppContext) {
@@ -59,7 +60,7 @@ fn create_fixture_bench(root: &Path, name: &str) -> std::path::PathBuf {
 }
 
 #[gpui::test]
-async fn panel_discovers_benches_and_opens_dashboard(cx: &mut TestAppContext) {
+async fn panel_discovers_benches_and_deep_links_dashboard(cx: &mut TestAppContext) {
     init_test(cx);
 
     let temp = tempfile::tempdir().unwrap();
@@ -112,14 +113,24 @@ async fn panel_discovers_benches_and_opens_dashboard(cx: &mut TestAppContext) {
     });
 
     let dashboard: Entity<FrappeStudioDashboard> = workspace.update_in(cx, |workspace, window, cx| {
-        open_dashboard(workspace, store.clone(), Some(bench_path.clone()), window, cx)
+        open_dashboard_with(
+            workspace,
+            store.clone(),
+            DashboardNavigation {
+                bench_path: Some(bench_path.clone()),
+                tab: Some(DashboardTab::Config),
+                drawer: Some(DashboardDrawerTarget::NewSite),
+            },
+            window,
+            cx,
+        )
     });
     cx.run_until_parked();
 
     dashboard.update(cx, |dashboard, cx| {
-        assert_eq!(dashboard.active_tab(), DashboardTab::Sites);
-        dashboard.set_active_tab(DashboardTab::Config, cx);
         assert_eq!(dashboard.active_tab(), DashboardTab::Config);
+        dashboard.set_active_tab(DashboardTab::Apps, cx);
+        assert_eq!(dashboard.active_tab(), DashboardTab::Apps);
     });
 
     store.update(cx, |store, cx| {
@@ -135,7 +146,7 @@ async fn panel_discovers_benches_and_opens_dashboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn settings_reads_defaults_and_overrides(cx: &mut TestAppContext) {
+async fn settings_and_format_helpers_work(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
         let defaults = FrappeStudioSettings::get_global(cx);
@@ -143,4 +154,9 @@ async fn settings_reads_defaults_and_overrides(cx: &mut TestAppContext) {
         assert!(defaults.manual_benches.is_empty());
         assert!(defaults.node_overrides.is_empty());
     });
+
+    assert_eq!(shorten_branch("version-16"), "v16");
+    assert_eq!(shorten_branch("develop"), "develop");
+    assert_eq!(shorten_version("Redis server v=7.0.15 sha=0000"), "7.0.15");
+    assert_eq!(shorten_version("Python 3.12.3"), "3.12.3");
 }

@@ -2,25 +2,28 @@ use std::path::PathBuf;
 
 use frappe_studio_core::{
     APP_PRESETS, AppInfo, BackupSiteInput, BenchInfo, BenchRunMode, BenchSource, CreateAppInput,
-    CreateBenchInput, CreateSiteInput, DropSiteInput, GetAppInput, HealthItemStatus,
+    CreateBenchInput, CreateSiteInput, DropSiteInput, GetAppInput, HealthItemStatus, HealthReport,
     RestoreSiteInput, SiteAppsStatus, SiteInfo, site_manager::site_browser_url,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, WeakEntity, Window, px,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, px,
 };
 use ui::{
-    Button, ButtonSize, ButtonStyle, Checkbox, Icon, IconButton, IconName, IconSize, Label,
-    LabelSize, ToggleState, Tooltip, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, Icon, IconName, IconSize, Label, LabelSize,
+    ToggleState, Tooltip, prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
 use workspace::{Item, OpenOptions, Workspace};
 
 use crate::{
-    state::{NoticeLevel, StudioStore},
+    bench_status_icon, format_short_path, shorten_version,
+    state::{ActivityEntry, ActivityStatus, NoticeLevel, StudioStore},
     status_color,
 };
+
+const NODE_VERSION_PRESETS: &[&str] = &["24", "22", "20", "18"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DashboardTab {
@@ -29,6 +32,30 @@ pub enum DashboardTab {
     Apps,
     Config,
     Activity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashboardDrawerTarget {
+    NewBench,
+    AddExistingBench,
+    DbCredentials,
+    NewSite,
+    CreateApp,
+    GetApp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DashboardNavigation {
+    pub bench_path: Option<PathBuf>,
+    pub tab: Option<DashboardTab>,
+    pub drawer: Option<DashboardDrawerTarget>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum UiDensity {
+    #[default]
+    Comfortable,
+    Compact,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +121,7 @@ impl FormInputs {
         });
 
         Self {
-            bench_filter: cx.new(|cx| InputField::new(window, cx, "Filter benches…")),
+            bench_filter: cx.new(|cx| InputField::new(window, cx, "Search benches…")),
             new_bench_name: cx.new(|cx| InputField::new(window, cx, "my-frappe-bench")),
             new_bench_parent,
             new_bench_branch,
@@ -109,8 +136,9 @@ impl FormInputs {
             site_name: cx.new(|cx| InputField::new(window, cx, "demo.localhost")),
             site_admin_password: cx
                 .new(|cx| InputField::new(window, cx, "Administrator password").masked(true)),
-            site_install_apps: cx
-                .new(|cx| InputField::new(window, cx, "Optional apps, comma-separated (e.g. erpnext)")),
+            site_install_apps: cx.new(|cx| {
+                InputField::new(window, cx, "Optional apps, comma-separated (e.g. erpnext)")
+            }),
             restore_db_path: cx
                 .new(|cx| InputField::new(window, cx, "/path/to/database.sql.gz")),
             restore_public_files: cx
@@ -128,10 +156,16 @@ impl FormInputs {
             app_target_site: cx
                 .new(|cx| InputField::new(window, cx, "Optional site to install onto")),
             get_app_source: cx.new(|cx| {
-                InputField::new(window, cx, "Git URL or app name (e.g. https://github.com/frappe/erpnext)")
+                InputField::new(
+                    window,
+                    cx,
+                    "Git URL or app name (e.g. https://github.com/frappe/erpnext)",
+                )
             }),
-            get_app_branch: cx.new(|cx| InputField::new(window, cx, "Optional branch (e.g. version-16)")),
-            node_override: cx.new(|cx| InputField::new(window, cx, "fnm Node version (e.g. 20 or 24)")),
+            get_app_branch: cx
+                .new(|cx| InputField::new(window, cx, "Optional branch (e.g. version-16)")),
+            node_override: cx
+                .new(|cx| InputField::new(window, cx, "Custom fnm version (e.g. 20 or 24)")),
         }
     }
 }
@@ -142,6 +176,7 @@ pub struct FrappeStudioDashboard {
     focus_handle: FocusHandle,
     active_tab: DashboardTab,
     active_drawer: ActiveDrawer,
+    density: UiDensity,
     show_health_details: bool,
     new_bench_skip_assets: bool,
     drop_backup_before_drop: bool,
@@ -162,6 +197,8 @@ impl FrappeStudioDashboard {
         store.update(cx, |store, cx| {
             if store.benches.is_empty() || store.health.is_none() {
                 store.refresh_all(cx);
+            } else if let Some(selected) = store.selected_bench_path.clone() {
+                store.ensure_site_apps_loaded(&selected, cx);
             }
         });
         let inputs = FormInputs::new(window, cx);
@@ -172,6 +209,7 @@ impl FrappeStudioDashboard {
             focus_handle: cx.focus_handle(),
             active_tab: DashboardTab::Sites,
             active_drawer: ActiveDrawer::None,
+            density: UiDensity::Comfortable,
             show_health_details: false,
             new_bench_skip_assets: false,
             drop_backup_before_drop: true,
@@ -189,6 +227,30 @@ impl FrappeStudioDashboard {
     pub fn set_active_tab(&mut self, tab: DashboardTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         cx.notify();
+    }
+
+    pub fn apply_navigation(
+        &mut self,
+        navigation: DashboardNavigation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = navigation.tab {
+            self.active_tab = tab;
+        }
+        if let Some(drawer) = navigation.drawer {
+            let target = match drawer {
+                DashboardDrawerTarget::NewBench => ActiveDrawer::NewBench,
+                DashboardDrawerTarget::AddExistingBench => ActiveDrawer::AddExistingBench,
+                DashboardDrawerTarget::DbCredentials => ActiveDrawer::DbCredentials,
+                DashboardDrawerTarget::NewSite => ActiveDrawer::NewSite,
+                DashboardDrawerTarget::CreateApp => ActiveDrawer::CreateApp,
+                DashboardDrawerTarget::GetApp => ActiveDrawer::GetApp,
+            };
+            self.open_drawer(target, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn open_drawer(&mut self, drawer: ActiveDrawer, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,7 +271,13 @@ impl FrappeStudioDashboard {
 
     fn render_left_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
-        let filter_text = self.inputs.bench_filter.read(cx).text(cx).trim().to_ascii_lowercase();
+        let filter_text = self
+            .inputs
+            .bench_filter
+            .read(cx)
+            .text(cx)
+            .trim()
+            .to_ascii_lowercase();
         let selected_path = store.selected_bench_path.clone();
         let benches: Vec<BenchInfo> = store
             .benches
@@ -227,132 +295,18 @@ impl FrappeStudioDashboard {
             .collect();
         let health = store.health.clone();
         let is_loading = store.is_loading;
+        let is_refreshing_health = store.is_refreshing_health;
+        let db_auth_summary = store.db_auth_summary(cx);
 
         v_flex()
-            .w(px(270.))
+            .w(px(276.))
             .h_full()
             .border_r_1()
             .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().panel_background)
             .p_3()
             .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(Icon::new(IconName::Server).size(IconSize::Small))
-                            .child(
-                                Label::new("Frappe Studio")
-                                    .size(LabelSize::Large)
-                                    .weight(gpui::FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(
-                        IconButton::new("dashboard-refresh", IconName::RotateCw)
-                            .tooltip(Tooltip::text("Refresh Benches & Health"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |store, cx| store.refresh_all(cx));
-                            })),
-                    ),
-            )
-            .when_some(health, |rail, report| {
-                let missing_required = report
-                    .items
-                    .iter()
-                    .filter(|item| {
-                        item.required
-                            && matches!(
-                                item.status,
-                                HealthItemStatus::Missing | HealthItemStatus::Offline
-                            )
-                    })
-                    .count();
-                let summary_color = if missing_required == 0 {
-                    Color::Success
-                } else {
-                    Color::Warning
-                };
-                let summary_text = if missing_required == 0 {
-                    format!("{} · Ready", report.environment.label())
-                } else {
-                    format!(
-                        "{} · {missing_required} missing/offline",
-                        report.environment.label()
-                    )
-                };
-
-                rail.child(
-                    v_flex()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().colors().border_variant)
-                        .bg(cx.theme().colors().surface_background)
-                        .p_2()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(
-                                    Label::new(summary_text)
-                                        .size(LabelSize::XSmall)
-                                        .color(summary_color),
-                                )
-                                .child(
-                                    Button::new(
-                                        "toggle-health-details",
-                                        if self.show_health_details {
-                                            "Hide"
-                                        } else {
-                                            "Checks"
-                                        },
-                                    )
-                                    .style(ButtonStyle::Subtle)
-                                    .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_health_details = !this.show_health_details;
-                                        cx.notify();
-                                    })),
-                                ),
-                        )
-                        .when(self.show_health_details, |box_el| {
-                            box_el.children(report.items.iter().map(|item| {
-                                let (icon, color) = match item.status {
-                                    HealthItemStatus::Ok => (IconName::Check, Color::Success),
-                                    HealthItemStatus::Warning => {
-                                        (IconName::Warning, Color::Warning)
-                                    }
-                                    HealthItemStatus::Missing | HealthItemStatus::Offline => {
-                                        (IconName::XCircle, Color::Error)
-                                    }
-                                };
-                                v_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .child(
-                                                Icon::new(icon)
-                                                    .size(IconSize::XSmall)
-                                                    .color(color),
-                                            )
-                                            .child(
-                                                Label::new(item.label.clone())
-                                                    .size(LabelSize::XSmall),
-                                            ),
-                                    )
-                                    .when_some(item.guidance.clone(), |row, guidance| {
-                                        row.child(
-                                            Label::new(guidance)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
-                                        )
-                                    })
-                            }))
-                        }),
-                )
-            })
+            .child(self.render_health_bar(health.as_ref(), is_refreshing_health, cx))
             .child(self.inputs.bench_filter.clone())
             .child(
                 div()
@@ -380,16 +334,14 @@ impl FrappeStudioDashboard {
                                 .ports
                                 .map(|ports| format!(":{}", ports.webserver_port))
                                 .unwrap_or_else(|| "no ports".to_string());
-                            let branch_text = bench
-                                .frappe_branch
-                                .clone()
-                                .unwrap_or_else(|| "unknown".to_string());
+                            let compact = self.density == UiDensity::Compact;
 
-                            v_flex()
+                            h_flex()
                                 .id(SharedString::from(format!("rail-bench-{}", bench.name)))
+                                .justify_between()
+                                .gap_1p5()
                                 .px_2()
-                                .py_1p5()
-                                .gap_0p5()
+                                .py(if compact { px(5.) } else { px(8.) })
                                 .rounded_md()
                                 .border_1()
                                 .border_color(if is_selected {
@@ -403,6 +355,8 @@ impl FrappeStudioDashboard {
                                     cx.theme().colors().surface_background
                                 })
                                 .cursor_pointer()
+                                .hover(|style| style.bg(cx.theme().colors().element_hover))
+                                .tooltip(Tooltip::text(bench.path.display().to_string()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.update(cx, |store, cx| {
                                         store.select_bench(bench_path.clone(), cx);
@@ -410,30 +364,51 @@ impl FrappeStudioDashboard {
                                 }))
                                 .child(
                                     h_flex()
-                                        .justify_between()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
                                         .child(
-                                            Label::new(bench.name.clone())
-                                                .weight(gpui::FontWeight::MEDIUM),
+                                            Icon::new(bench_status_icon(bench.status))
+                                                .size(IconSize::XSmall)
+                                                .color(status_color(bench.status)),
                                         )
                                         .child(
-                                            Label::new(port_text)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
+                                            v_flex()
+                                                .min_w_0()
+                                                .child(
+                                                    Label::new(bench.name.clone())
+                                                        .size(LabelSize::Small)
+                                                        .weight(gpui::FontWeight::MEDIUM),
+                                                )
+                                                .when(!compact, |col| {
+                                                    col.child(
+                                                        Label::new(format!(
+                                                            "{} · {} site(s) · {} app(s)",
+                                                            bench.status.label(),
+                                                            bench.sites.len(),
+                                                            bench.apps.len()
+                                                        ))
+                                                        .size(LabelSize::XSmall)
+                                                        .color(Color::Muted),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
                                     h_flex()
-                                        .justify_between()
-                                        .child(
-                                            Label::new(bench.status.label())
-                                                .size(LabelSize::XSmall)
-                                                .color(status_color(bench.status)),
+                                        .gap_1()
+                                        .when(
+                                            bench.is_slow_wsl_mount
+                                                || !bench.port_conflicts.is_empty(),
+                                            |meta| {
+                                                meta.child(
+                                                    Icon::new(IconName::Warning)
+                                                        .size(IconSize::XSmall)
+                                                        .color(Color::Warning),
+                                                )
+                                            },
                                         )
-                                        .child(
-                                            Label::new(branch_text)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
-                                        ),
+                                        .child(pill(port_text, Color::Muted, cx)),
                                 )
                         }))
                     }),
@@ -454,39 +429,265 @@ impl FrappeStudioDashboard {
                             })),
                     )
                     .child(
+                        Button::new("rail-add-existing", "Add Existing Bench")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .full_width()
+                            .start_icon(Icon::new(IconName::Folder).size(IconSize::XSmall))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_drawer(ActiveDrawer::AddExistingBench, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "rail-db-credentials",
+                            format!("DB Credentials · {db_auth_summary}"),
+                        )
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .full_width()
+                        .start_icon(Icon::new(IconName::Lock).size(IconSize::XSmall))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_drawer(ActiveDrawer::DbCredentials, window, cx);
+                        })),
+                    )
+                    .child(
+                        Button::new("rail-attach-mcp", "Attach MCP Server")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .full_width()
+                            .tooltip(Tooltip::text(
+                                "Register `frappe-studio-mcp` in Benchpress context_servers for Antigravity and Claude",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |store, cx| {
+                                    store.register_mcp_server(cx);
+                                });
+                            })),
+                    )
+                    .child(
                         h_flex()
                             .gap_1()
+                            .pt_1()
                             .child(
-                                Button::new("rail-add-existing", "Add Existing")
-                                    .style(ButtonStyle::Subtle)
+                                Button::new("density-comfortable", "Comfortable")
+                                    .style(if self.density == UiDensity::Comfortable {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Subtle
+                                    })
                                     .size(ButtonSize::Compact)
-                                    .start_icon(Icon::new(IconName::Folder).size(IconSize::XSmall))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_drawer(
-                                            ActiveDrawer::AddExistingBench,
-                                            window,
-                                            cx,
-                                        );
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.density = UiDensity::Comfortable;
+                                        cx.notify();
                                     })),
                             )
                             .child(
-                                Button::new("rail-attach-mcp", "Attach MCP")
-                                    .style(ButtonStyle::Subtle)
+                                Button::new("density-compact", "Compact")
+                                    .style(if self.density == UiDensity::Compact {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Subtle
+                                    })
                                     .size(ButtonSize::Compact)
-                                    .tooltip(Tooltip::text(
-                                        "Register `frappe-studio-mcp` in Benchpress context_servers for Antigravity and Claude",
-                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.store.update(cx, |store, cx| {
-                                            store.register_mcp_server(cx);
-                                        });
+                                        this.density = UiDensity::Compact;
+                                        cx.notify();
                                     })),
                             ),
                     ),
             )
     }
 
-    fn render_drawer(&self, bench: Option<&BenchInfo>, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_health_bar(
+        &self,
+        health: Option<&HealthReport>,
+        is_refreshing: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let env_label = health
+            .map(|report| report.environment.label())
+            .unwrap_or("Environment");
+        let (summary_icon, summary_color, summary_text) = match health {
+            None => (IconName::RotateCw, Color::Muted, "Checking…".to_string()),
+            Some(report) => {
+                let req_issues: Vec<_> = report
+                    .items
+                    .iter()
+                    .filter(|item| item.required && item.status != HealthItemStatus::Ok)
+                    .collect();
+                let opt_issues = report
+                    .items
+                    .iter()
+                    .filter(|item| !item.required && item.status != HealthItemStatus::Ok)
+                    .count();
+                if !req_issues.is_empty() {
+                    if req_issues.len() == 1
+                        && req_issues[0].id == "mariadb"
+                        && req_issues[0].status == HealthItemStatus::Offline
+                    {
+                        (IconName::XCircle, Color::Error, "MariaDB offline".to_string())
+                    } else {
+                        (
+                            IconName::XCircle,
+                            Color::Error,
+                            format!(
+                                "{} required issue{}",
+                                req_issues.len(),
+                                if req_issues.len() == 1 { "" } else { "s" }
+                            ),
+                        )
+                    }
+                } else if opt_issues > 0 {
+                    (
+                        IconName::Warning,
+                        Color::Warning,
+                        format!("{opt_issues} optional missing"),
+                    )
+                } else {
+                    (IconName::Check, Color::Success, "Healthy".to_string())
+                }
+            }
+        };
+
+        v_flex()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().colors().border_variant)
+            .bg(cx.theme().colors().surface_background)
+            .p_2()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .id("health-bar-trigger")
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_health_details = !this.show_health_details;
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(summary_icon)
+                                    .size(IconSize::XSmall)
+                                    .color(summary_color),
+                            )
+                            .child(
+                                Label::new(env_label)
+                                    .size(LabelSize::XSmall)
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                Label::new(summary_text)
+                                    .size(LabelSize::XSmall)
+                                    .color(summary_color),
+                            ),
+                    )
+                    .child(
+                        Icon::new(if self.show_health_details {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                    ),
+            )
+            .when(self.show_health_details, |box_el| {
+                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                rows.push(
+                    h_flex()
+                        .justify_between()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .child(
+                            Label::new("Dependencies")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Button::new(
+                                "health-refresh-btn",
+                                if is_refreshing {
+                                    "Checking…"
+                                } else {
+                                    "Refresh"
+                                },
+                            )
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .disabled(is_refreshing)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |store, cx| store.refresh_all(cx));
+                            })),
+                        )
+                        .into_any_element(),
+                );
+                if let Some(report) = health {
+                    for item in &report.items {
+                        let (icon, color) = match item.status {
+                            HealthItemStatus::Ok => (IconName::Check, Color::Success),
+                            HealthItemStatus::Warning => (IconName::Warning, Color::Warning),
+                            HealthItemStatus::Missing | HealthItemStatus::Offline => {
+                                (IconName::XCircle, Color::Error)
+                            }
+                        };
+                        let right = item
+                            .version
+                            .as_deref()
+                            .map(shorten_version)
+                            .unwrap_or_else(|| format!("{:?}", item.status).to_ascii_lowercase());
+                        rows.push(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .child(
+                                            h_flex()
+                                                .gap_1()
+                                                .child(
+                                                    Icon::new(icon)
+                                                        .size(IconSize::XSmall)
+                                                        .color(color),
+                                                )
+                                                .child(
+                                                    Label::new(item.label.clone())
+                                                        .size(LabelSize::XSmall),
+                                                ),
+                                        )
+                                        .child(
+                                            Label::new(right)
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        ),
+                                )
+                                .when(item.status != HealthItemStatus::Ok, |entry| {
+                                    entry.when_some(item.guidance.clone(), |entry, guidance| {
+                                        entry.child(
+                                            Label::new(guidance)
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                    })
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                }
+                box_el.children(rows)
+            })
+            .into_any_element()
+    }
+
+    fn render_drawer(
+        &self,
+        bench: Option<&BenchInfo>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let drawer_frame = |title: &str, body: gpui::Div| {
             v_flex()
                 .p_3()
@@ -499,8 +700,7 @@ impl FrappeStudioDashboard {
                     h_flex()
                         .justify_between()
                         .child(
-                            Label::new(title.to_string())
-                                .weight(gpui::FontWeight::SEMIBOLD),
+                            Label::new(title.to_string()).weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .child(
                             Button::new("close-drawer", "Close")
@@ -531,50 +731,44 @@ impl FrappeStudioDashboard {
                                 .child(div().flex_1().child(self.inputs.new_bench_node.clone())),
                         )
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Checkbox::new(
-                                        "new-bench-skip-assets",
-                                        if skip_assets {
-                                            ToggleState::Selected
-                                        } else {
-                                            ToggleState::Unselected
-                                        },
-                                    )
-                                    .label("Skip asset build (--skip-assets)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.new_bench_skip_assets = !this.new_bench_skip_assets;
-                                        cx.notify();
-                                    })),
-                                ),
+                            Checkbox::new(
+                                "new-bench-skip-assets",
+                                if skip_assets {
+                                    ToggleState::Selected
+                                } else {
+                                    ToggleState::Unselected
+                                },
+                            )
+                            .label("Skip asset build (--skip-assets)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.new_bench_skip_assets = !this.new_bench_skip_assets;
+                                cx.notify();
+                            })),
                         )
                         .child(
-                            h_flex().gap_2().child(
-                                Button::new("submit-new-bench", "Create Bench")
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let input = CreateBenchInput {
-                                            name: this.inputs.new_bench_name.read(cx).text(cx),
-                                            parent_dir: PathBuf::from(
-                                                this.inputs.new_bench_parent.read(cx).text(cx).trim(),
-                                            ),
-                                            branch: this.inputs.new_bench_branch.read(cx).text(cx),
-                                            python_version: non_empty(
-                                                this.inputs.new_bench_python.read(cx).text(cx),
-                                            ),
-                                            node_version: non_empty(
-                                                this.inputs.new_bench_node.read(cx).text(cx),
-                                            ),
-                                            skip_assets: this.new_bench_skip_assets,
-                                        };
-                                        this.close_drawer(cx);
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.create_new_bench(input, cx);
-                                        });
-                                    })),
-                            ),
+                            Button::new("submit-new-bench", "Create Bench")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let input = CreateBenchInput {
+                                        name: this.inputs.new_bench_name.read(cx).text(cx),
+                                        parent_dir: PathBuf::from(
+                                            this.inputs.new_bench_parent.read(cx).text(cx).trim(),
+                                        ),
+                                        branch: this.inputs.new_bench_branch.read(cx).text(cx),
+                                        python_version: non_empty(
+                                            this.inputs.new_bench_python.read(cx).text(cx),
+                                        ),
+                                        node_version: non_empty(
+                                            this.inputs.new_bench_node.read(cx).text(cx),
+                                        ),
+                                        skip_assets: this.new_bench_skip_assets,
+                                    };
+                                    this.close_drawer(cx);
+                                    this.active_tab = DashboardTab::Activity;
+                                    this.store.update(cx, |store, cx| {
+                                        store.create_new_bench(input, cx);
+                                    });
+                                })),
                         ),
                 ))
             }
@@ -943,7 +1137,6 @@ impl FrappeStudioDashboard {
 
     fn render_bench_header(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
         let is_running = bench.status.is_running();
-        let bench_path = bench.realpath.clone();
         let bench_for_start = bench.realpath.clone();
         let bench_for_debug = bench.realpath.clone();
         let bench_for_stop = bench.realpath.clone();
@@ -953,14 +1146,47 @@ impl FrappeStudioDashboard {
         let bench_for_cache = bench.realpath.clone();
         let bench_for_debugger = bench.realpath.clone();
         let bench_for_unregister = bench.path.clone();
+        let path_to_copy = bench.path.display().to_string();
+        let first_site_url = bench
+            .sites
+            .first()
+            .map(|site| site_browser_url(&site.name, bench.ports));
         let is_manual = bench.source == BenchSource::Manual;
 
-        let version_summary = match (&bench.frappe_branch, &bench.frappe_version) {
-            (Some(branch), Some(version)) => format!("Frappe {branch} ({version})"),
-            (Some(branch), None) => format!("Frappe {branch}"),
-            (None, Some(version)) => format!("Frappe {version}"),
-            (None, None) => "Frappe".to_string(),
+        let mut meta_pills: Vec<gpui::AnyElement> = Vec::new();
+        if let Some(branch) = &bench.frappe_branch {
+            let label = match &bench.frappe_version {
+                Some(version) => format!("{branch} · {version}"),
+                None => branch.clone(),
+            };
+            meta_pills.push(pill(label, Color::Default, cx));
+        }
+        if let Some(python_path) = &bench.python_path {
+            meta_pills.push(pill(
+                format!("Python: {}", format_short_path(python_path)),
+                Color::Muted,
+                cx,
+            ));
+        }
+        let node_pill = if let Some(override_ver) = &bench.node_version_override {
+            format!("Node v{override_ver} (override)")
+        } else if let Some(node_path) = &bench.node_path {
+            format!("Node: {}", format_short_path(node_path))
+        } else {
+            "Node: system PATH".to_string()
         };
+        meta_pills.push(pill(node_pill, Color::Muted, cx));
+        if let Some(ports) = bench.ports {
+            meta_pills.push(pill(format!("Web :{}", ports.webserver_port), Color::Muted, cx));
+            meta_pills.push(pill(
+                format!("SocketIO :{}", ports.socketio_port),
+                Color::Muted,
+                cx,
+            ));
+        }
+        if bench.is_slow_wsl_mount {
+            meta_pills.push(pill("/mnt/* WSL2 mount", Color::Warning, cx));
+        }
 
         v_flex()
             .gap_2()
@@ -970,10 +1196,11 @@ impl FrappeStudioDashboard {
             .child(
                 h_flex()
                     .justify_between()
+                    .items_start()
                     .gap_2()
                     .child(
                         v_flex()
-                            .gap_0p5()
+                            .gap_1()
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -983,24 +1210,60 @@ impl FrappeStudioDashboard {
                                             .weight(gpui::FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        Label::new(bench.status.label())
-                                            .size(LabelSize::Small)
-                                            .color(status_color(bench.status)),
-                                    )
-                                    .child(
-                                        Label::new(version_summary)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
+                                        h_flex()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(cx.theme().colors().border_variant)
+                                            .bg(cx.theme().colors().element_background)
+                                            .child(
+                                                Icon::new(bench_status_icon(bench.status))
+                                                    .size(IconSize::XSmall)
+                                                    .color(status_color(bench.status)),
+                                            )
+                                            .child(
+                                                Label::new(bench.status.label())
+                                                    .size(LabelSize::XSmall)
+                                                    .color(status_color(bench.status)),
+                                            ),
                                     ),
                             )
                             .child(
-                                Label::new(bench.path.display().to_string())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
+                                h_flex()
+                                    .id("bench-header-copy-path")
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .tooltip(Tooltip::text("Copy bench path to clipboard"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path_to_copy.clone(),
+                                        ));
+                                        this.store.update(cx, |store, cx| {
+                                            store.set_notice(
+                                                "Bench path copied to clipboard.",
+                                                NoticeLevel::Success,
+                                                cx,
+                                            );
+                                        });
+                                    }))
+                                    .child(
+                                        Label::new(bench.path.display().to_string())
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::Copy)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                            .child(h_flex().flex_wrap().gap_1().children(meta_pills)),
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_1()
                             .when(!is_running, |bar| {
                                 bar.child(
@@ -1023,7 +1286,7 @@ impl FrappeStudioDashboard {
                                     Button::new("bench-debug-start", "Debug Mode")
                                         .style(ButtonStyle::Subtle)
                                         .start_icon(
-                                            Icon::new(IconName::PlayOutlined).size(IconSize::Small),
+                                            Icon::new(IconName::Debug).size(IconSize::Small),
                                         )
                                         .tooltip(Tooltip::text(
                                             "Start redis, workers, socketio, and watch without web so Debugpy can bind webserver_port",
@@ -1066,7 +1329,29 @@ impl FrappeStudioDashboard {
                                             );
                                         });
                                     })),
-                            ),
+                            )
+                            .child({
+                                let url_opt = first_site_url.clone();
+                                Button::new("bench-open-browser", "Open in Browser")
+                                    .style(ButtonStyle::Subtle)
+                                    .disabled(url_opt.is_none())
+                                    .start_icon(
+                                        Icon::new(IconName::ArrowUpRight).size(IconSize::Small),
+                                    )
+                                    .tooltip(Tooltip::text(
+                                        url_opt
+                                            .as_ref()
+                                            .map(|url| format!("Open {url}"))
+                                            .unwrap_or_else(|| {
+                                                "Create a site before opening in browser".to_string()
+                                            }),
+                                    ))
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(url) = &url_opt {
+                                            cx.open_url(url);
+                                        }
+                                    })
+                            }),
                     ),
             )
             .child(
@@ -1074,15 +1359,16 @@ impl FrappeStudioDashboard {
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        Button::new("bench-migrate", "Migrate")
+                        Button::new("bench-migrate", "Migrate All")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::RotateCw).size(IconSize::XSmall))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_tab = DashboardTab::Activity;
                                 this.store.update(cx, |store, cx| {
                                     store.run_bench_cli_action(
                                         bench_for_migrate.clone(),
-                                        "Bench migrate",
+                                        "Migrate all sites",
                                         vec!["--site".into(), "all".into(), "migrate".into()],
                                         cx,
                                     );
@@ -1098,7 +1384,7 @@ impl FrappeStudioDashboard {
                                 this.store.update(cx, |store, cx| {
                                     store.run_bench_cli_action(
                                         bench_for_build.clone(),
-                                        "Bench build",
+                                        "Build assets",
                                         vec!["build".into()],
                                         cx,
                                     );
@@ -1109,12 +1395,13 @@ impl FrappeStudioDashboard {
                         Button::new("bench-clear-cache", "Clear Cache")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::Eraser).size(IconSize::XSmall))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_tab = DashboardTab::Activity;
                                 this.store.update(cx, |store, cx| {
                                     store.run_bench_cli_action(
                                         bench_for_cache.clone(),
-                                        "Bench clear-cache",
+                                        "Clear cache",
                                         vec!["--site".into(), "all".into(), "clear-cache".into()],
                                         cx,
                                     );
@@ -1125,7 +1412,7 @@ impl FrappeStudioDashboard {
                         Button::new("bench-setup-debugger", "Setup Debugger")
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
-                            .start_icon(Icon::new(IconName::Settings).size(IconSize::XSmall))
+                            .start_icon(Icon::new(IconName::Debug).size(IconSize::XSmall))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.update(cx, |store, cx| {
                                     store.setup_debugger_action(bench_for_debugger.clone(), cx);
@@ -1134,9 +1421,10 @@ impl FrappeStudioDashboard {
                     )
                     .when(is_manual, |bar| {
                         bar.child(
-                            Button::new("bench-unregister", "Unregister")
+                            Button::new("bench-unregister", "Unregister Bench")
                                 .style(ButtonStyle::Subtle)
                                 .size(ButtonSize::Compact)
+                                .start_icon(Icon::new(IconName::Trash).size(IconSize::XSmall))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.update(cx, |store, cx| {
                                         store.unregister_manual_bench(
@@ -1150,23 +1438,44 @@ impl FrappeStudioDashboard {
             )
             .when_some(bench.diagnostic.clone(), |header, diag| {
                 header.child(
-                    Label::new(format!("Diagnostic: {diag}"))
-                        .size(LabelSize::Small)
-                        .color(Color::Warning),
+                    h_flex()
+                        .gap_1p5()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .bg(cx.theme().colors().surface_background)
+                        .child(Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning))
+                        .child(Label::new(diag).size(LabelSize::Small).color(Color::Warning)),
                 )
             })
-            .when(bench.is_slow_wsl_mount, |header| {
+            .when(!bench.port_conflicts.is_empty(), |header| {
                 header.child(
-                    Label::new("This bench lives under /mnt/* (Windows filesystem on WSL2). Move benches to ~/frappe-benches inside Linux for 10x faster I/O.")
-                        .size(LabelSize::Small)
-                        .color(Color::Warning),
+                    h_flex()
+                        .gap_1p5()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .bg(cx.theme().colors().surface_background)
+                        .child(Icon::new(IconName::Warning).size(IconSize::Small).color(Color::Warning))
+                        .child(
+                            Label::new(format!(
+                                "{} port conflict(s) detected — open Ports & Config to inspect or reassign.",
+                                bench.port_conflicts.len()
+                            ))
+                            .size(LabelSize::Small)
+                            .color(Color::Warning),
+                        ),
                 )
             })
-            .when(bench_path.as_os_str().is_empty(), |header| header)
     }
 
     fn render_sites_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_saved_password = self.store.read(cx).has_saved_db_password;
+        let effective_port = bench.ports.map(|ports| ports.webserver_port).unwrap_or(8000);
+        let is_default_port = bench.ports.is_none();
 
         v_flex()
             .gap_2()
@@ -1178,59 +1487,97 @@ impl FrappeStudioDashboard {
                             .weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(
-                                Button::new(
-                                    "sites-db-credentials",
-                                    if has_saved_password {
-                                        "DB Credentials (Saved)"
-                                    } else {
-                                        "DB Credentials"
-                                    },
-                                )
-                                .style(ButtonStyle::Subtle)
-                                .size(ButtonSize::Compact)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_drawer(ActiveDrawer::DbCredentials, window, cx);
-                                })),
-                            )
-                            .child(
-                                Button::new("sites-new", "New Site")
-                                    .style(ButtonStyle::Filled)
-                                    .size(ButtonSize::Compact)
-                                    .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_drawer(ActiveDrawer::NewSite, window, cx);
-                                    })),
-                            ),
+                        Button::new("sites-new", "New Site")
+                            .style(ButtonStyle::Filled)
+                            .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_drawer(ActiveDrawer::NewSite, window, cx);
+                            })),
                     ),
             )
             .child(if bench.sites.is_empty() {
                 v_flex()
-                    .p_4()
+                    .p_6()
+                    .gap_2()
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child(Label::new("No sites in this bench yet.").color(Color::Muted))
+                    .bg(cx.theme().colors().surface_background)
+                    .child(
+                        Label::new("No sites in this bench")
+                            .weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new(if is_default_port {
+                            "Create a local site (such as site1.localhost). No webserver port is configured yet, so it will default to :8000.".to_string()
+                        } else {
+                            format!("Create a local site (such as site1.localhost) to serve it on port {effective_port}.")
+                        })
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                    )
+                    .child(
+                        Button::new("sites-empty-create", "Create Site")
+                            .style(ButtonStyle::Filled)
+                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_drawer(ActiveDrawer::NewSite, window, cx);
+                            })),
+                    )
             } else {
-                let mut cards = Vec::with_capacity(bench.sites.len());
+                let mut rows = Vec::with_capacity(bench.sites.len());
                 for site in &bench.sites {
-                    cards.push(self.render_site_card(bench, site, cx));
+                    rows.push(self.render_site_row(bench, site, cx));
                 }
-                v_flex().gap_2().children(cards)
+                v_flex()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(cx.theme().colors().surface_background)
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_1p5()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .bg(cx.theme().colors().element_background)
+                            .child(
+                                div().w(px(220.)).child(
+                                    Label::new("SITE")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .child(
+                                div().w(px(120.)).child(
+                                    Label::new("MODE")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Label::new("INSTALLED APPS")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            ),
+                    )
+                    .children(rows)
             })
     }
 
-    fn render_site_card(
+    fn render_site_row(
         &self,
         bench: &BenchInfo,
         site: &SiteInfo,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let port = bench.ports.map(|ports| ports.webserver_port).unwrap_or(8000);
         let url = site_browser_url(&site.name, bench.ports);
-        let bench_for_open = bench.clone();
-        let site_for_open = site.name.clone();
+        let url_link = url.clone();
+        let url_btn = url.clone();
         let bench_for_apps = bench.realpath.clone();
         let site_for_apps = site.name.clone();
         let bench_for_console = bench.clone();
@@ -1243,116 +1590,89 @@ impl FrappeStudioDashboard {
         let site_for_backup = site.name.clone();
         let site_for_restore = site.name.clone();
         let site_for_drop = site.name.clone();
+        let compact = self.density == UiDensity::Compact;
 
-        let apps_summary = match site.apps_status {
-            SiteAppsStatus::Idle => "Click Load Apps to inspect installed apps".to_string(),
-            SiteAppsStatus::Loading => "Loading installed apps…".to_string(),
-            SiteAppsStatus::DbOffline => site
-                .apps_error
-                .clone()
-                .unwrap_or_else(|| "MariaDB offline".to_string()),
-            SiteAppsStatus::Ok => site
-                .installed_apps
-                .as_ref()
-                .map(|apps| format!("Installed: {}", apps.join(", ")))
-                .unwrap_or_else(|| "Installed: none".to_string()),
-        };
-        let apps_color = match site.apps_status {
-            SiteAppsStatus::DbOffline => Color::Warning,
-            SiteAppsStatus::Ok => Color::Default,
-            SiteAppsStatus::Idle | SiteAppsStatus::Loading => Color::Muted,
+        let apps_badge = match site.apps_status {
+            SiteAppsStatus::Idle => Label::new("—").size(LabelSize::XSmall).color(Color::Muted).into_any_element(),
+            SiteAppsStatus::Loading => Label::new("Loading apps…")
+                .size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .into_any_element(),
+            SiteAppsStatus::DbOffline => h_flex()
+                .gap_1()
+                .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(Color::Warning))
+                .child(
+                    Label::new("MariaDB offline")
+                        .size(LabelSize::XSmall)
+                        .color(Color::Warning),
+                )
+                .into_any_element(),
+            SiteAppsStatus::Ok => {
+                let apps = site.installed_apps.as_deref().unwrap_or(&[]);
+                let count_label = format!(
+                    "{} {} ({})",
+                    apps.len(),
+                    if apps.len() == 1 { "app" } else { "apps" },
+                    apps.join(", ")
+                );
+                Label::new(count_label)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Default)
+                    .into_any_element()
+            }
         };
 
         v_flex()
-            .p_3()
+            .px_3()
+            .py(if compact { px(8.) } else { px(12.) })
             .gap_1p5()
-            .rounded_md()
-            .border_1()
+            .border_b_1()
             .border_color(cx.theme().colors().border_variant)
-            .bg(cx.theme().colors().surface_background)
             .child(
                 h_flex()
-                    .justify_between()
+                    .gap_2()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Label::new(site.name.clone())
-                                    .weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                Label::new(url)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .when(site.developer_mode, |row| {
-                                row.child(
-                                    Label::new("developer_mode")
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Success),
+                        div().w(px(220.)).child(
+                            h_flex()
+                                .id(SharedString::from(format!("site-link-{}", site.name)))
+                                .gap_1()
+                                .cursor_pointer()
+                                .tooltip(Tooltip::text(format!("Open {url}")))
+                                .on_click(move |_, _, cx| {
+                                    cx.open_url(&url_link);
+                                })
+                                .child(
+                                    Label::new(format!("{}:{port}", site.name))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Accent)
+                                        .weight(gpui::FontWeight::MEDIUM),
                                 )
-                            }),
+                                .child(
+                                    Icon::new(IconName::ArrowUpRight)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Accent),
+                                ),
+                        ),
                     )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("site-open-{}", site.name)),
-                            "Open",
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .start_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let target_url = site_browser_url(&site_for_open, bench_for_open.ports);
-                            cx.open_url(&target_url);
-                        })),
-                    ),
-            )
-            .child(
-                Label::new(apps_summary)
-                    .size(LabelSize::XSmall)
-                    .color(apps_color),
+                    .child(div().w(px(120.)).child(if site.developer_mode {
+                        pill("developer_mode", Color::Accent, cx)
+                    } else {
+                        pill("production", Color::Muted, cx)
+                    }))
+                    .child(div().flex_1().min_w_0().child(apps_badge)),
             )
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        Button::new(
-                            SharedString::from(format!("site-apps-{}", site.name)),
-                            "Load Apps",
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |store, cx| {
-                                store.load_site_apps(
-                                    bench_for_apps.clone(),
-                                    site_for_apps.clone(),
-                                    cx,
-                                );
-                            });
-                        })),
-                    )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("site-console-{}", site.name)),
-                            "Console",
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .start_icon(Icon::new(IconName::Terminal).size(IconSize::XSmall))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let workspace = this.workspace.clone();
-                            this.store.update(cx, |store, cx| {
-                                store.open_site_console_terminal(
-                                    &bench_for_console,
-                                    &site_for_console,
-                                    &workspace,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        })),
+                        Button::new(SharedString::from(format!("site-open-{}", site.name)), "Open")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                            .on_click(move |_, _, cx| {
+                                cx.open_url(&url_btn);
+                            }),
                     )
                     .child(
                         Button::new(
@@ -1361,6 +1681,7 @@ impl FrappeStudioDashboard {
                         )
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::RotateCw).size(IconSize::XSmall))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.active_tab = DashboardTab::Activity;
                             this.store.update(cx, |store, cx| {
@@ -1379,6 +1700,7 @@ impl FrappeStudioDashboard {
                         )
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::Eraser).size(IconSize::XSmall))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.active_tab = DashboardTab::Activity;
                             this.store.update(cx, |store, cx| {
@@ -1430,27 +1752,68 @@ impl FrappeStudioDashboard {
                     )
                     .child(
                         Button::new(
-                            SharedString::from(format!("site-drop-{}", site.name)),
-                            "Drop",
+                            SharedString::from(format!("site-console-{}", site.name)),
+                            "Console",
                         )
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
-                        .start_icon(Icon::new(IconName::Trash).size(IconSize::XSmall))
+                        .start_icon(Icon::new(IconName::Terminal).size(IconSize::XSmall))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_drawer(
-                                ActiveDrawer::DropSite {
-                                    site_name: site_for_drop.clone(),
-                                },
-                                window,
-                                cx,
-                            );
+                            let workspace = this.workspace.clone();
+                            this.store.update(cx, |store, cx| {
+                                store.open_site_console_terminal(
+                                    &bench_for_console,
+                                    &site_for_console,
+                                    &workspace,
+                                    window,
+                                    cx,
+                                );
+                            });
                         })),
+                    )
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("site-refresh-apps-{}", site.name)),
+                            "Refresh Apps",
+                        )
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |store, cx| {
+                                store.load_site_apps(
+                                    bench_for_apps.clone(),
+                                    site_for_apps.clone(),
+                                    cx,
+                                );
+                            });
+                        })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("site-drop-{}", site.name)), "Drop")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::Trash).size(IconSize::XSmall))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_drawer(
+                                    ActiveDrawer::DropSite {
+                                        site_name: site_for_drop.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
                     ),
             )
             .into_any_element()
     }
 
     fn render_apps_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_custom_apps = bench.apps.iter().any(|app| app.name != "frappe");
+        let mut rows = Vec::with_capacity(bench.apps.len());
+        for app in &bench.apps {
+            rows.push(self.render_app_row(bench, app, cx));
+        }
+
         v_flex()
             .gap_2()
             .child(
@@ -1467,6 +1830,7 @@ impl FrappeStudioDashboard {
                                 Button::new("apps-get", "Get App")
                                     .style(ButtonStyle::Subtle)
                                     .size(ButtonSize::Compact)
+                                    .start_icon(Icon::new(IconName::Download).size(IconSize::XSmall))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_drawer(ActiveDrawer::GetApp, window, cx);
                                     })),
@@ -1482,16 +1846,73 @@ impl FrappeStudioDashboard {
                             ),
                     ),
             )
-            .child({
-                let mut cards = Vec::with_capacity(bench.apps.len());
-                for app in &bench.apps {
-                    cards.push(self.render_app_card(bench, app, cx));
-                }
-                v_flex().gap_2().children(cards)
+            .child(
+                v_flex()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(cx.theme().colors().surface_background)
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_1p5()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .bg(cx.theme().colors().element_background)
+                            .child(
+                                div().w(px(180.)).child(
+                                    Label::new("APP")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .child(
+                                div().w(px(110.)).child(
+                                    Label::new("BRANCH")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .child(
+                                div().w(px(100.)).child(
+                                    Label::new("VERSION")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Label::new("INSTALLED ON")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            ),
+                    )
+                    .children(rows),
+            )
+            .when(!has_custom_apps, |section| {
+                section.child(
+                    v_flex()
+                        .p_4()
+                        .gap_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .bg(cx.theme().colors().surface_background)
+                        .child(
+                            Label::new("No custom apps installed")
+                                .weight(gpui::FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            Label::new("Only the core frappe framework is in this bench. Scaffold a custom app or install one from a Git repository.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
             })
     }
 
-    fn render_app_card(
+    fn render_app_row(
         &self,
         bench: &BenchInfo,
         app: &AppInfo,
@@ -1500,8 +1921,17 @@ impl FrappeStudioDashboard {
         let app_folder = app.path.clone();
         let app_name = app.name.clone();
         let bench_path = bench.realpath.clone();
-        let is_frappe = app.name == "frappe";
-        let installed_sites: Vec<String> = bench
+        let is_core = app.name == "frappe";
+        let unverified_sites = bench
+            .sites
+            .iter()
+            .filter(|site| site.apps_status != SiteAppsStatus::Ok)
+            .count();
+        let has_offline = bench
+            .sites
+            .iter()
+            .any(|site| site.apps_status == SiteAppsStatus::DbOffline);
+        let blocking_sites: Vec<String> = bench
             .sites
             .iter()
             .filter(|site| {
@@ -1511,147 +1941,182 @@ impl FrappeStudioDashboard {
             })
             .map(|site| site.name.clone())
             .collect();
-        let can_remove = !is_frappe && installed_sites.is_empty();
-        let meta = format!(
-            "{} · {}{}",
-            app.branch.as_deref().unwrap_or("detached"),
-            app.version.as_deref().unwrap_or("unversioned"),
-            if app.is_in_apps_txt {
-                " · in apps.txt"
-            } else {
-                " · not in apps.txt"
-            }
-        );
+        let remove_disabled = is_core || !blocking_sites.is_empty() || unverified_sites > 0;
+        let blocking_note = if is_core {
+            None
+        } else if !blocking_sites.is_empty() {
+            Some(format!("Installed on: {}", blocking_sites.join(", ")))
+        } else if has_offline {
+            Some("MariaDB offline — cannot verify installed sites".to_string())
+        } else if unverified_sites > 0 {
+            Some("Checking sites…".to_string())
+        } else {
+            None
+        };
+        let compact = self.density == UiDensity::Compact;
 
         v_flex()
-            .p_3()
+            .px_3()
+            .py(if compact { px(8.) } else { px(12.) })
             .gap_1p5()
-            .rounded_md()
-            .border_1()
+            .border_b_1()
             .border_color(cx.theme().colors().border_variant)
-            .bg(cx.theme().colors().surface_background)
             .child(
                 h_flex()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .child(
-                                Label::new(app.name.clone())
-                                    .weight(gpui::FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                Label::new(meta)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
-                    )
+                    .gap_2()
                     .child(
                         h_flex()
+                            .w(px(180.))
                             .gap_1()
                             .child(
-                                Button::new(
-                                    SharedString::from(format!("app-open-{}", app.name)),
-                                    "Open Folder",
-                                )
-                                .style(ButtonStyle::Subtle)
-                                .size(ButtonSize::Compact)
-                                .start_icon(Icon::new(IconName::FolderOpen).size(IconSize::XSmall))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.workspace
-                                        .update(cx, |workspace, cx| {
-                                            workspace
-                                                .open_paths(
-                                                    vec![app_folder.clone()],
-                                                    OpenOptions {
-                                                        add_dirs_to_sidebar: false,
-                                                        ..OpenOptions::default()
-                                                    },
-                                                    None,
-                                                    window,
-                                                    cx,
-                                                )
-                                                .detach();
-                                        })
-                                        .log_err();
-                                })),
+                                Label::new(app.name.clone())
+                                    .size(LabelSize::Small)
+                                    .weight(gpui::FontWeight::MEDIUM),
                             )
-                            .when(!is_frappe, |row| {
-                                let bench_remove = bench_path.clone();
-                                let app_remove = app_name.clone();
-                                row.child(
-                                    Button::new(
-                                        SharedString::from(format!("app-remove-{}", app.name)),
-                                        "Remove",
-                                    )
-                                    .style(ButtonStyle::Subtle)
-                                    .size(ButtonSize::Compact)
-                                    .disabled(!can_remove)
-                                    .tooltip(Tooltip::text(if can_remove {
-                                        "Remove app from bench"
-                                    } else {
-                                        "Uninstall from all sites before removing"
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_tab = DashboardTab::Activity;
-                                        this.store.update(cx, |store, cx| {
-                                            store.remove_app_action(
-                                                bench_remove.clone(),
-                                                app_remove.clone(),
-                                                cx,
-                                            );
-                                        });
-                                    })),
-                                )
-                            }),
-                    ),
+                            .when(is_core, |row| row.child(pill("Core", Color::Accent, cx))),
+                    )
+                    .child(
+                        div().w(px(110.)).child(
+                            Label::new(app.branch.as_deref().unwrap_or("—").to_string())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .child(
+                        div().w(px(100.)).child(
+                            Label::new(app.version.as_deref().unwrap_or("—").to_string())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .child(div().flex_1().child(if !blocking_sites.is_empty() {
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(blocking_sites.iter().map(|site| pill(site.clone(), Color::Default, cx)))
+                            .into_any_element()
+                    } else if has_offline {
+                        Label::new("MariaDB offline")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Warning)
+                            .into_any_element()
+                    } else if unverified_sites > 0 {
+                        Label::new("Checking sites…")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .into_any_element()
+                    } else {
+                        Label::new("Not installed")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .into_any_element()
+                    })),
             )
-            .when(!is_frappe && !bench.sites.is_empty(), |card| {
-                card.child(h_flex().flex_wrap().gap_1().children(bench.sites.iter().map(
-                    |site| {
-                        let is_installed = site
-                            .installed_apps
-                            .as_ref()
-                            .is_some_and(|apps| apps.iter().any(|name| name == &app.name));
-                        let site_name = site.name.clone();
-                        let bench_site_op = bench.realpath.clone();
-                        let app_site_op = app.name.clone();
-
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
                         Button::new(
-                            SharedString::from(format!(
-                                "app-site-{}-{}",
-                                app.name, site.name
-                            )),
-                            if is_installed {
-                                format!("Uninstall from {}", site.name)
-                            } else {
-                                format!("Install on {}", site.name)
-                            },
+                            SharedString::from(format!("app-open-{}", app.name)),
+                            "Open Folder",
                         )
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.active_tab = DashboardTab::Activity;
-                            this.store.update(cx, |store, cx| {
+                        .start_icon(Icon::new(IconName::FolderOpen).size(IconSize::XSmall))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace
+                                        .open_paths(
+                                            vec![app_folder.clone()],
+                                            OpenOptions {
+                                                add_dirs_to_sidebar: false,
+                                                ..OpenOptions::default()
+                                            },
+                                            None,
+                                            window,
+                                            cx,
+                                        )
+                                        .detach();
+                                })
+                                .log_err();
+                        })),
+                    )
+                    .when(!is_core && !bench.sites.is_empty(), |row| {
+                        row.children(bench.sites.iter().map(|site| {
+                            let is_installed = site
+                                .installed_apps
+                                .as_ref()
+                                .is_some_and(|apps| apps.iter().any(|name| name == &app.name));
+                            let site_name = site.name.clone();
+                            let bench_site_op = bench.realpath.clone();
+                            let app_site_op = app.name.clone();
+
+                            Button::new(
+                                SharedString::from(format!("app-site-{}-{}", app.name, site.name)),
                                 if is_installed {
-                                    store.uninstall_app_action(
-                                        bench_site_op.clone(),
-                                        site_name.clone(),
-                                        app_site_op.clone(),
-                                        cx,
-                                    );
+                                    format!("Uninstall from {}", site.name)
                                 } else {
-                                    store.install_app_action(
-                                        bench_site_op.clone(),
-                                        site_name.clone(),
-                                        app_site_op.clone(),
+                                    format!("Install on {}", site.name)
+                                },
+                            )
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_tab = DashboardTab::Activity;
+                                this.store.update(cx, |store, cx| {
+                                    if is_installed {
+                                        store.uninstall_app_action(
+                                            bench_site_op.clone(),
+                                            site_name.clone(),
+                                            app_site_op.clone(),
+                                            cx,
+                                        );
+                                    } else {
+                                        store.install_app_action(
+                                            bench_site_op.clone(),
+                                            site_name.clone(),
+                                            app_site_op.clone(),
+                                            cx,
+                                        );
+                                    }
+                                });
+                            }))
+                        }))
+                    })
+                    .when(!is_core, |row| {
+                        let bench_remove = bench_path.clone();
+                        let app_remove = app_name.clone();
+                        row.child(
+                            Button::new(
+                                SharedString::from(format!("app-remove-{}", app.name)),
+                                "Remove App",
+                            )
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::Trash).size(IconSize::XSmall))
+                            .disabled(remove_disabled)
+                            .tooltip(Tooltip::text(
+                                blocking_note
+                                    .clone()
+                                    .unwrap_or_else(|| "Remove app from bench".to_string()),
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_tab = DashboardTab::Activity;
+                                this.store.update(cx, |store, cx| {
+                                    store.remove_app_action(
+                                        bench_remove.clone(),
+                                        app_remove.clone(),
                                         cx,
                                     );
-                                }
-                            });
-                        }))
-                    },
-                )))
+                                });
+                            })),
+                        )
+                    }),
+            )
+            .when_some(blocking_note, |row, note| {
+                row.child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted))
             })
             .into_any_element()
     }
@@ -1659,15 +2124,92 @@ impl FrappeStudioDashboard {
     fn render_config_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
         let bench_for_reassign = bench.realpath.clone();
         let bench_for_node_save = bench.realpath.clone();
-        let bench_for_node_clear = bench.realpath.clone();
+        let bench_for_node_auto = bench.realpath.clone();
         let bench_for_debugger = bench.realpath.clone();
+        let current_override = bench.node_version_override.clone();
 
         v_flex()
             .gap_3()
+            .child(Label::new("Ports & Config").weight(gpui::FontWeight::SEMIBOLD))
+            .when(!bench.port_conflicts.is_empty(), |section| {
+                section.child(
+                    v_flex()
+                        .p_3()
+                        .gap_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .bg(cx.theme().colors().surface_background)
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .child(
+                                    Icon::new(IconName::Warning)
+                                        .size(IconSize::Small)
+                                        .color(Color::Warning),
+                                )
+                                .child(
+                                    Label::new("Port conflict detected")
+                                        .weight(gpui::FontWeight::SEMIBOLD)
+                                        .color(Color::Warning),
+                                ),
+                        )
+                        .children(bench.port_conflicts.iter().map(|conflict| {
+                            Label::new(format!("• {conflict}"))
+                                .size(LabelSize::Small)
+                                .color(Color::Warning)
+                        })),
+                )
+            })
+            .child(
+                h_flex().flex_wrap().gap_2().children([
+                    config_stat_card(
+                        "webserver_port",
+                        bench
+                            .ports
+                            .map(|ports| ports.webserver_port.to_string())
+                            .unwrap_or_else(|| "Not set".to_string()),
+                        cx,
+                    ),
+                    config_stat_card(
+                        "socketio_port",
+                        bench
+                            .ports
+                            .map(|ports| ports.socketio_port.to_string())
+                            .unwrap_or_else(|| "Not set".to_string()),
+                        cx,
+                    ),
+                    config_stat_card(
+                        "redis_cache",
+                        bench
+                            .ports
+                            .map(|ports| ports.redis_cache_port.to_string())
+                            .unwrap_or_else(|| "Not set".to_string()),
+                        cx,
+                    ),
+                    config_stat_card(
+                        "redis_queue",
+                        bench
+                            .ports
+                            .map(|ports| ports.redis_queue_port.to_string())
+                            .unwrap_or_else(|| "Not set".to_string()),
+                        cx,
+                    ),
+                    config_stat_card(
+                        "dns_multitenant",
+                        if bench.dns_multitenant {
+                            "Enabled".to_string()
+                        } else {
+                            "Disabled".to_string()
+                        },
+                        cx,
+                    ),
+                ]),
+            )
             .child(
                 v_flex()
                     .p_3()
-                    .gap_2()
+                    .gap_3()
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
@@ -1675,18 +2217,24 @@ impl FrappeStudioDashboard {
                     .child(
                         h_flex()
                             .justify_between()
+                            .gap_2()
                             .child(
-                                Label::new("Port Allocation & Isolation")
-                                    .weight(gpui::FontWeight::SEMIBOLD),
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        Label::new("Isolate bench ports")
+                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Label::new("Writes timestamped .bak backups of common_site_config.json and Procfile before assigning a free 4-port block.")
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
                             )
                             .child(
                                 Button::new("config-reassign-ports", "Reassign Ports")
                                     .style(ButtonStyle::Subtle)
-                                    .size(ButtonSize::Compact)
                                     .disabled(bench.status.is_running())
-                                    .tooltip(Tooltip::text(
-                                        "Backs up common_site_config.json and Procfile before assigning a fresh 4-port block",
-                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_tab = DashboardTab::Activity;
                                         this.store.update(cx, |store, cx| {
@@ -1698,105 +2246,134 @@ impl FrappeStudioDashboard {
                                     })),
                             ),
                     )
-                    .child(match bench.ports {
-                        Some(ports) => h_flex().flex_wrap().gap_4().children([
-                            port_badge("Webserver", ports.webserver_port),
-                            port_badge("SocketIO", ports.socketio_port),
-                            port_badge("Redis Queue", ports.redis_queue_port),
-                            port_badge("Redis Cache", ports.redis_cache_port),
-                        ]),
-                        None => h_flex().child(
-                            Label::new("Ports are not configured in sites/common_site_config.json.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    })
                     .child(
-                        Label::new(format!(
-                            "dns_multitenant: {} · Procfile processes: {}",
-                            if bench.dns_multitenant {
-                                "enabled"
-                            } else {
-                                "disabled"
-                            },
-                            if bench.procfile_processes.is_empty() {
-                                "none".to_string()
-                            } else {
-                                bench.procfile_processes.join(", ")
-                            }
-                        ))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                    )
-                    .when(!bench.port_conflicts.is_empty(), |card| {
-                        card.children(bench.port_conflicts.iter().map(|conflict| {
-                            Label::new(conflict.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Warning)
-                        }))
-                    }),
-            )
-            .child(
-                v_flex()
-                    .p_3()
-                    .gap_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().surface_background)
-                    .child(
-                        Label::new("Node.js Runtime Override")
-                            .weight(gpui::FontWeight::SEMIBOLD),
+                        div()
+                            .h(px(1.))
+                            .w_full()
+                            .bg(cx.theme().colors().border_variant),
                     )
                     .child(
-                        Label::new(format!(
-                            "Current override: {} · Procfile node: {}",
-                            bench
-                                .node_version_override
-                                .as_deref()
-                                .unwrap_or("none (auto)"),
-                            bench
-                                .node_path
-                                .as_ref()
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_else(|| "system PATH".to_string())
-                        ))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                    )
-                    .child(
-                        h_flex()
+                        v_flex()
                             .gap_2()
-                            .child(div().flex_1().child(self.inputs.node_override.clone()))
                             .child(
-                                Button::new("save-node-override", "Save Override")
-                                    .style(ButtonStyle::Filled)
-                                    .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let value = non_empty(
-                                            this.inputs.node_override.read(cx).text(cx),
-                                        );
-                                        this.store.update(cx, |store, cx| {
-                                            store.set_node_override(
-                                                bench_for_node_save.clone(),
-                                                value,
-                                                cx,
-                                            );
-                                        });
+                                Label::new("Node Version Override")
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Active binary: {}",
+                                    bench
+                                        .node_path
+                                        .as_ref()
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_else(|| "System PATH default".to_string())
+                                ))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("node-preset-auto", "Auto (Procfile / System)")
+                                            .style(if current_override.is_none() {
+                                                ButtonStyle::Filled
+                                            } else {
+                                                ButtonStyle::Subtle
+                                            })
+                                            .size(ButtonSize::Compact)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.store.update(cx, |store, cx| {
+                                                    store.set_node_override(
+                                                        bench_for_node_auto.clone(),
+                                                        None,
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    )
+                                    .children(NODE_VERSION_PRESETS.iter().map(|version| {
+                                        let is_active =
+                                            current_override.as_deref() == Some(*version);
+                                        let bench_path = bench.realpath.clone();
+                                        let version_owned = (*version).to_string();
+                                        Button::new(
+                                            SharedString::from(format!("node-preset-{version}")),
+                                            format!("Node {version}"),
+                                        )
+                                        .style(if is_active {
+                                            ButtonStyle::Filled
+                                        } else {
+                                            ButtonStyle::Subtle
+                                        })
+                                        .size(ButtonSize::Compact)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |store, cx| {
+                                                store.set_node_override(
+                                                    bench_path.clone(),
+                                                    Some(version_owned.clone()),
+                                                    cx,
+                                                );
+                                            });
+                                        }))
                                     })),
                             )
                             .child(
-                                Button::new("clear-node-override", "Clear")
-                                    .style(ButtonStyle::Subtle)
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().flex_1().child(self.inputs.node_override.clone()))
+                                    .child(
+                                        Button::new("save-node-override", "Apply Custom")
+                                            .style(ButtonStyle::Subtle)
+                                            .size(ButtonSize::Compact)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let value = non_empty(
+                                                    this.inputs.node_override.read(cx).text(cx),
+                                                );
+                                                this.store.update(cx, |store, cx| {
+                                                    store.set_node_override(
+                                                        bench_for_node_save.clone(),
+                                                        value,
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(1.))
+                            .w_full()
+                            .bg(cx.theme().colors().border_variant),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        Label::new("Python Debugger (.zed/debug.json)")
+                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Label::new("Generates a Benchpress Debugpy launch profile targeting this bench's env/bin/python and webserver_port.")
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                            .child(
+                                Button::new("config-generate-debug", "Setup Debugger")
+                                    .style(ButtonStyle::Filled)
                                     .size(ButtonSize::Compact)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.inputs.node_override.update(cx, |field, cx| {
-                                            field.clear(window, cx);
-                                        });
+                                    .start_icon(Icon::new(IconName::Debug).size(IconSize::XSmall))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |store, cx| {
-                                            store.set_node_override(
-                                                bench_for_node_clear.clone(),
-                                                None,
+                                            store.setup_debugger_action(
+                                                bench_for_debugger.clone(),
                                                 cx,
                                             );
                                         });
@@ -1804,94 +2381,198 @@ impl FrappeStudioDashboard {
                             ),
                     ),
             )
-            .child(
-                v_flex()
-                    .p_3()
-                    .gap_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().surface_background)
-                    .child(
-                        Label::new("Python Debugger (.zed/debug.json)")
-                            .weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Label::new("Generates a Benchpress Debugpy launch profile targeting this bench's env/bin/python and webserver_port. Pair with Debug Mode so bench does not bind the web port.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        Button::new("config-generate-debug", "Generate .zed/debug.json")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Compact)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |store, cx| {
-                                    store.setup_debugger_action(bench_for_debugger.clone(), cx);
-                                });
-                            })),
-                    ),
-            )
     }
 
-    fn render_activity_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.store.read(cx).activity_log.clone();
+    fn render_activity_tab(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
+        let operations = self.store.read(cx).operations.clone();
+        let bench_for_migrate = bench.realpath.clone();
+        let bench_for_build = bench.realpath.clone();
+        let bench_for_cache = bench.realpath.clone();
+
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .justify_between()
                     .child(
-                        Label::new(format!("Activity Log ({} lines)", lines.len()))
+                        Label::new(format!("Activity ({})", operations.len()))
                             .weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(
-                        Button::new("activity-clear", "Clear")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |store, cx| store.clear_activity_log(cx));
-                            })),
-                    ),
+                    .when(!operations.is_empty(), |row| {
+                        row.child(
+                            Button::new("activity-clear", "Clear")
+                                .style(ButtonStyle::Subtle)
+                                .size(ButtonSize::Compact)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |store, cx| store.clear_operations(cx));
+                                })),
+                        )
+                    }),
             )
-            .child(
+            .child(if operations.is_empty() {
                 v_flex()
-                    .p_3()
-                    .gap_0p5()
+                    .p_6()
+                    .gap_2()
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().editor_background)
-                    .child(if lines.is_empty() {
-                        v_flex().child(
-                            Label::new("No command output yet. Run a bench, site, or app action to inspect live output.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                    } else {
-                        v_flex().gap_0p5().children(lines.iter().map(|line| {
-                            Label::new(line.clone())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Default)
-                        }))
-                    }),
-            )
+                    .bg(cx.theme().colors().surface_background)
+                    .child(
+                        Label::new("No activity recorded yet").weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new("Streaming logs for migrations, asset builds, cache clears, backups, and app commands appear here.")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(
+                                Button::new("act-quick-migrate", "Migrate All")
+                                    .style(ButtonStyle::Subtle)
+                                    .size(ButtonSize::Compact)
+                                    .start_icon(Icon::new(IconName::RotateCw).size(IconSize::XSmall))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.run_bench_cli_action(
+                                                bench_for_migrate.clone(),
+                                                "Migrate all sites",
+                                                vec!["--site".into(), "all".into(), "migrate".into()],
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            )
+                            .child(
+                                Button::new("act-quick-build", "Build Assets")
+                                    .style(ButtonStyle::Subtle)
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.run_bench_cli_action(
+                                                bench_for_build.clone(),
+                                                "Build assets",
+                                                vec!["build".into()],
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            )
+                            .child(
+                                Button::new("act-quick-cache", "Clear Cache")
+                                    .style(ButtonStyle::Subtle)
+                                    .size(ButtonSize::Compact)
+                                    .start_icon(Icon::new(IconName::Eraser).size(IconSize::XSmall))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.run_bench_cli_action(
+                                                bench_for_cache.clone(),
+                                                "Clear cache",
+                                                vec!["--site".into(), "all".into(), "clear-cache".into()],
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            ),
+                    )
+            } else {
+                v_flex()
+                    .gap_2()
+                    .children(operations.iter().map(|entry| render_operation_card(entry, cx)))
+            })
     }
 }
 
-fn port_badge(label: &str, port: u16) -> impl IntoElement {
+fn render_operation_card(entry: &ActivityEntry, cx: &App) -> gpui::AnyElement {
+    let status_color = match entry.status {
+        ActivityStatus::Running => Color::Accent,
+        ActivityStatus::Succeeded => Color::Success,
+        ActivityStatus::Failed => Color::Error,
+    };
+
     v_flex()
-        .gap_0p5()
+        .p_3()
+        .gap_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .bg(cx.theme().colors().surface_background)
+        .child(
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            Label::new(entry.operation.clone())
+                                .size(LabelSize::Small)
+                                .weight(gpui::FontWeight::SEMIBOLD),
+                        )
+                        .when_some(entry.bench_name.clone(), |row, name| {
+                            row.child(pill(name, Color::Muted, cx))
+                        })
+                        .child(pill(entry.status.label(), status_color, cx)),
+                )
+                .child(
+                    Label::new(entry.updated_at.clone())
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                ),
+        )
+        .when_some(entry.message.clone(), |card, message| {
+            card.child(Label::new(message).size(LabelSize::XSmall).color(status_color))
+        })
+        .when(!entry.output_lines.is_empty(), |card| {
+            card.child(
+                v_flex()
+                    .p_2()
+                    .gap_0p5()
+                    .rounded_sm()
+                    .bg(cx.theme().colors().editor_background)
+                    .children(entry.output_lines.iter().map(|line| {
+                        Label::new(line.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Default)
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+fn pill(text: impl Into<SharedString>, color: Color, cx: &App) -> gpui::AnyElement {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .bg(cx.theme().colors().element_background)
+        .child(Label::new(text).size(LabelSize::XSmall).color(color))
+        .into_any_element()
+}
+
+fn config_stat_card(label: &str, value: String, cx: &App) -> gpui::AnyElement {
+    v_flex()
+        .min_w(px(140.))
+        .p_3()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .bg(cx.theme().colors().surface_background)
         .child(
             Label::new(label.to_string())
                 .size(LabelSize::XSmall)
                 .color(Color::Muted),
         )
         .child(
-            Label::new(port.to_string())
-                .size(LabelSize::Default)
-                .weight(gpui::FontWeight::MEDIUM),
+            Label::new(value)
+                .size(LabelSize::Large)
+                .weight(gpui::FontWeight::SEMIBOLD),
         )
+        .into_any_element()
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -1926,8 +2607,9 @@ impl Render for FrappeStudioDashboard {
         let notice = store.notice.clone();
         let is_busy = store.is_busy;
         let busy_label = store.busy_label.clone();
+        let ops_count = store.operations.len();
 
-        let tab_button = |id: &'static str, label: &'static str, tab: DashboardTab, cx: &mut Context<Self>| {
+        let tab_button = |id: &'static str, label: String, tab: DashboardTab, cx: &mut Context<Self>| {
             let active = self.active_tab == tab;
             Button::new(id, label)
                 .style(if active {
@@ -2013,15 +2695,40 @@ impl Render for FrappeStudioDashboard {
                             .rounded_md()
                             .border_1()
                             .border_color(cx.theme().colors().border_variant)
+                            .bg(cx.theme().colors().surface_background)
                             .child(
-                                Label::new("Select or create a Frappe bench")
+                                Label::new("No bench selected")
                                     .size(LabelSize::Large)
                                     .weight(gpui::FontWeight::SEMIBOLD),
                             )
                             .child(
-                                Label::new("Use New Bench or Add Existing in the left rail to manage multi-version Frappe benches, sites, apps, isolated ports, and Python debugging.")
+                                Label::new("Initialize a new isolated Frappe bench with dedicated ports, or register an existing bench directory from disk.")
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("empty-create-bench", "Create Bench")
+                                            .style(ButtonStyle::Filled)
+                                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_drawer(ActiveDrawer::NewBench, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("empty-add-bench", "Add Existing Bench")
+                                            .style(ButtonStyle::Subtle)
+                                            .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_drawer(
+                                                    ActiveDrawer::AddExistingBench,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
                             )
                             .into_any_element(),
                         Some(bench) => v_flex()
@@ -2030,17 +2737,27 @@ impl Render for FrappeStudioDashboard {
                             .child(
                                 h_flex()
                                     .gap_1p5()
-                                    .child(tab_button("tab-sites", "Sites", DashboardTab::Sites, cx))
-                                    .child(tab_button("tab-apps", "Apps", DashboardTab::Apps, cx))
+                                    .child(tab_button(
+                                        "tab-sites",
+                                        format!("Sites ({})", bench.sites.len()),
+                                        DashboardTab::Sites,
+                                        cx,
+                                    ))
+                                    .child(tab_button(
+                                        "tab-apps",
+                                        format!("Apps ({})", bench.apps.len()),
+                                        DashboardTab::Apps,
+                                        cx,
+                                    ))
                                     .child(tab_button(
                                         "tab-config",
-                                        "Ports & Config",
+                                        "Ports & Config".to_string(),
                                         DashboardTab::Config,
                                         cx,
                                     ))
                                     .child(tab_button(
                                         "tab-activity",
-                                        "Activity",
+                                        format!("Activity ({ops_count})"),
                                         DashboardTab::Activity,
                                         cx,
                                     )),
@@ -2056,7 +2773,7 @@ impl Render for FrappeStudioDashboard {
                                     self.render_config_tab(&bench, cx).into_any_element()
                                 }
                                 DashboardTab::Activity => {
-                                    self.render_activity_tab(cx).into_any_element()
+                                    self.render_activity_tab(&bench, cx).into_any_element()
                                 }
                             })
                             .into_any_element(),

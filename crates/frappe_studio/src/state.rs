@@ -13,9 +13,7 @@ use frappe_studio_core::{
         create_app, get_app, install_app_on_site, remove_app, uninstall_app_from_site,
     },
     bench_discovery::{DiscoverBenchesOptions, discover_benches},
-    bench_runner::{
-        create_bench, list_site_apps, run_bench_command, spawn_bench_process,
-    },
+    bench_runner::{create_bench, list_site_apps, run_bench_command, spawn_bench_process},
     debugger_config::generate_zed_debug_config,
     health_checker::check_health,
     oobe_credentials::{default_oobe_credentials_path, read_oobe_credentials},
@@ -29,7 +27,7 @@ use frappe_studio_core::{
     runtime_resolver::{resolve_existing_bench_node, which_binary},
     site_manager::{
         backup_site, check_hosts_warning, clear_site_cache, create_site, drop_site, migrate_site,
-        restore_site, site_browser_url,
+        restore_site,
     },
 };
 use fs::Fs;
@@ -44,7 +42,8 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 pub const DB_CREDENTIALS_URL: &str = "https://frappe-studio.local/mariadb-root";
-const MAX_ACTIVITY_LINES: usize = 500;
+const MAX_ACTIVITY_ENTRIES: usize = 50;
+const MAX_LINES_PER_OPERATION: usize = 250;
 const STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
@@ -94,6 +93,34 @@ pub enum NoticeLevel {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityStatus {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl ActivityStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActivityEntry {
+    pub id: String,
+    pub operation: String,
+    pub bench_name: Option<String>,
+    pub status: ActivityStatus,
+    pub updated_at: String,
+    pub message: Option<String>,
+    pub output_lines: Vec<String>,
+}
+
 pub struct StudioStore {
     window_id: String,
     data_dir: PathBuf,
@@ -103,9 +130,10 @@ pub struct StudioStore {
     pub selected_bench_path: Option<PathBuf>,
     pub health: Option<HealthReport>,
     pub is_loading: bool,
+    pub is_refreshing_health: bool,
     pub is_busy: bool,
     pub busy_label: Option<SharedString>,
-    pub activity_log: Vec<String>,
+    pub operations: Vec<ActivityEntry>,
     pub notice: Option<(SharedString, NoticeLevel)>,
     pub has_saved_db_password: bool,
     refresh_task: Task<()>,
@@ -129,9 +157,10 @@ impl StudioStore {
             selected_bench_path: None,
             health: None,
             is_loading: false,
+            is_refreshing_health: false,
             is_busy: false,
             busy_label: None,
-            activity_log: Vec::new(),
+            operations: Vec::new(),
             notice: None,
             has_saved_db_password: false,
             refresh_task: Task::ready(()),
@@ -159,9 +188,30 @@ impl StudioStore {
             .find(|bench| &bench.realpath == target || &bench.path == target)
     }
 
+    pub fn db_auth_summary(&self, cx: &App) -> String {
+        let settings = FrappeStudioSettings::get_global(cx);
+        match settings.mariadb_auth_mode {
+            MariadbAuthMode::Socket => format!(
+                "socket ({})",
+                settings
+                    .mariadb_root_username
+                    .as_deref()
+                    .unwrap_or("current user")
+            ),
+            MariadbAuthMode::Password => {
+                if self.has_saved_db_password {
+                    "password (saved)".to_string()
+                } else {
+                    "password (not set)".to_string()
+                }
+            }
+        }
+    }
+
     pub fn select_bench(&mut self, bench_path: PathBuf, cx: &mut Context<Self>) {
-        self.selected_bench_path = Some(bench_path);
+        self.selected_bench_path = Some(bench_path.clone());
         cx.notify();
+        self.ensure_site_apps_loaded(&bench_path, cx);
     }
 
     pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
@@ -169,8 +219,8 @@ impl StudioStore {
         cx.notify();
     }
 
-    pub fn clear_activity_log(&mut self, cx: &mut Context<Self>) {
-        self.activity_log.clear();
+    pub fn clear_operations(&mut self, cx: &mut Context<Self>) {
+        self.operations.clear();
         cx.notify();
     }
 
@@ -184,14 +234,52 @@ impl StudioStore {
         cx.notify();
     }
 
-    fn append_log_lines(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
-        if lines.is_empty() {
-            return;
+    fn start_operation(
+        &mut self,
+        operation: impl Into<String>,
+        bench_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = ActivityEntry {
+            id: id.clone(),
+            operation: operation.into(),
+            bench_name,
+            status: ActivityStatus::Running,
+            updated_at: Utc::now().format("%H:%M:%S").to_string(),
+            message: None,
+            output_lines: Vec::new(),
+        };
+        self.operations.insert(0, entry);
+        if self.operations.len() > MAX_ACTIVITY_ENTRIES {
+            self.operations.truncate(MAX_ACTIVITY_ENTRIES);
         }
-        self.activity_log.extend(lines);
-        if self.activity_log.len() > MAX_ACTIVITY_LINES {
-            let overflow = self.activity_log.len() - MAX_ACTIVITY_LINES;
-            self.activity_log.drain(0..overflow);
+        cx.notify();
+        id
+    }
+
+    fn finish_operation(
+        &mut self,
+        operation_id: &str,
+        status: ActivityStatus,
+        message: Option<String>,
+        lines: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self
+            .operations
+            .iter_mut()
+            .find(|item| item.id == operation_id)
+        {
+            entry.status = status;
+            entry.updated_at = Utc::now().format("%H:%M:%S").to_string();
+            entry.message = message;
+            let trimmed: Vec<String> = if lines.len() > MAX_LINES_PER_OPERATION {
+                lines[lines.len() - MAX_LINES_PER_OPERATION..].to_vec()
+            } else {
+                lines
+            };
+            entry.output_lines = trimmed;
         }
         cx.notify();
     }
@@ -223,7 +311,10 @@ impl StudioStore {
         let data_dir = self.data_dir.clone();
         let window_id = self.window_id.clone();
         let node_overrides = settings.node_overrides;
-        let previous_sites: HashMap<PathBuf, HashMap<String, (Option<Vec<String>>, SiteAppsStatus, Option<String>)>> = self
+        let previous_sites: HashMap<
+            PathBuf,
+            HashMap<String, (Option<Vec<String>>, SiteAppsStatus, Option<String>)>,
+        > = self
             .benches
             .iter()
             .map(|bench| {
@@ -289,16 +380,41 @@ impl StudioStore {
                     this.selected_bench_path =
                         this.benches.first().map(|bench| bench.realpath.clone());
                 }
+                let selected_for_lazy = this.selected_bench_path.clone();
                 cx.notify();
+                if let Some(path) = selected_for_lazy {
+                    this.ensure_site_apps_loaded(&path, cx);
+                }
             })
             .log_err();
         });
     }
 
+    pub fn ensure_site_apps_loaded(&mut self, bench_path: &Path, cx: &mut Context<Self>) {
+        let idle_sites: Vec<String> = self
+            .find_bench(bench_path)
+            .map(|bench| {
+                bench
+                    .sites
+                    .iter()
+                    .filter(|site| site.apps_status == SiteAppsStatus::Idle)
+                    .map(|site| site.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for site_name in idle_sites {
+            self.load_site_apps(bench_path.to_path_buf(), site_name, cx);
+        }
+    }
+
     pub fn refresh_health(&mut self, cx: &mut Context<Self>) {
+        self.is_refreshing_health = true;
+        cx.notify();
         self.health_task = cx.spawn(async move |this, cx| {
             let report = cx.background_spawn(async move { check_health() }).await;
             this.update(cx, |this, cx| {
+                this.is_refreshing_health = false;
                 this.health = Some(report);
                 cx.notify();
             })
@@ -360,7 +476,11 @@ impl StudioStore {
         cx: &mut Context<Self>,
     ) {
         if password.is_empty() {
-            self.set_notice("MariaDB root password cannot be empty.", NoticeLevel::Warning, cx);
+            self.set_notice(
+                "MariaDB root password cannot be empty.",
+                NoticeLevel::Warning,
+                cx,
+            );
             return;
         }
         if !cx.has_global::<zed_credentials_provider::ZedCredentialsProvider>() {
@@ -449,10 +569,11 @@ impl StudioStore {
         let data_dir = self.data_dir.clone();
         let window_id = self.window_id.clone();
         let mode_label = match mode {
-            BenchRunMode::Normal => "Starting",
-            BenchRunMode::Debug => "Starting (Debug Mode)",
+            BenchRunMode::Normal => "Start bench",
+            BenchRunMode::Debug => "Start bench (Debug Mode)",
         };
-        self.begin_busy(format!("{mode_label} {}", bench.name), cx);
+        let op_id = self.start_operation(mode_label, Some(bench.name.clone()), cx);
+        self.begin_busy(format!("{mode_label}: {}", bench.name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let result: Result<u32> = cx
@@ -482,19 +603,31 @@ impl StudioStore {
                 match result {
                     Ok(pgid) => {
                         let detail = match mode {
-                            BenchRunMode::Normal => {
-                                format!("Started bench (pgid {pgid}).")
-                            }
-                            BenchRunMode::Debug => {
-                                format!("Started bench in Debug Mode without web (pgid {pgid}). Attach Debugpy via `.zed/debug.json`.")
-                            }
+                            BenchRunMode::Normal => format!("Started bench (pgid {pgid})."),
+                            BenchRunMode::Debug => format!(
+                                "Started in Debug Mode without web (pgid {pgid}). Attach Debugpy via `.zed/debug.json`."
+                            ),
                         };
-                        this.append_log_lines(vec![detail.clone()], cx);
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(detail.clone()),
+                            vec![detail.clone()],
+                            cx,
+                        );
                         this.set_notice(detail, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(format!("Start failed: {error}"), NoticeLevel::Error, cx);
+                        let msg = format!("Start failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            vec![msg.clone()],
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -512,6 +645,7 @@ impl StudioStore {
         };
 
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation("Stop bench", Some(bench.name.clone()), cx);
         self.begin_busy(format!("Stopping {}", bench.name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -530,12 +664,26 @@ impl StudioStore {
                 match result {
                     Ok(()) => {
                         let message = format!("Stopped bench `{}`.", bench.name);
-                        this.append_log_lines(vec![message.clone()], cx);
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(message.clone()),
+                            vec![message.clone()],
+                            cx,
+                        );
                         this.set_notice(message, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(format!("Stop failed: {error}"), NoticeLevel::Error, cx);
+                        let msg = format!("Stop failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            vec![msg.clone()],
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -635,6 +783,7 @@ impl StudioStore {
         };
         let label = label.into();
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
         self.begin_busy(label.clone(), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -664,14 +813,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice(format!("{label} completed."), NoticeLevel::Success, cx);
+                        let msg = format!("{label} completed.");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(format!("{label} failed: {error}"), NoticeLevel::Error, cx);
+                        let msg = format!("{label} failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -682,7 +846,9 @@ impl StudioStore {
     pub fn create_new_bench(&mut self, input: CreateBenchInput, cx: &mut Context<Self>) {
         let existing = self.benches.clone();
         let fs = self.fs.clone();
-        self.begin_busy(format!("Creating bench {}", input.name), cx);
+        let bench_name = input.name.clone();
+        let op_id = self.start_operation("Create bench", Some(bench_name.clone()), cx);
+        self.begin_busy(format!("Creating bench {bench_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let captured = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -705,7 +871,6 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(created) => {
                         let path_str = created.realpath.to_string_lossy().into_owned();
@@ -717,19 +882,27 @@ impl StudioStore {
                             }
                         });
                         this.selected_bench_path = Some(created.realpath.clone());
-                        this.set_notice(
-                            format!("Created bench `{}`.", created.name),
-                            NoticeLevel::Success,
+                        let msg = format!("Created bench `{}`.", created.name);
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Failed to create bench: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Failed to create bench: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -752,7 +925,11 @@ impl StudioStore {
                 list.push(inserted);
             }
         });
-        self.set_notice(format!("Registered bench `{trimmed}`."), NoticeLevel::Success, cx);
+        self.set_notice(
+            format!("Registered bench `{trimmed}`."),
+            NoticeLevel::Success,
+            cx,
+        );
         self.refresh_benches(cx);
     }
 
@@ -853,12 +1030,22 @@ impl StudioStore {
         let provider = cx
             .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
             .then(|| zed_credentials_provider::global(cx));
-
-        self.begin_busy(format!("Creating site {}", input.site_name), cx);
         let site_name = input.site_name.clone();
+        let op_id = self.start_operation(
+            format!("Create site {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
+        self.begin_busy(format!("Creating site {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let db_auth = resolve_db_auth(settings.mariadb_auth_mode, settings.mariadb_root_username, provider, cx).await;
+            let db_auth = resolve_db_auth(
+                settings.mariadb_auth_mode,
+                settings.mariadb_root_username,
+                provider,
+                cx,
+            )
+            .await;
             let captured = Arc::new(Mutex::new(Vec::<String>::new()));
             let captured_bg = captured.clone();
 
@@ -889,31 +1076,40 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
                         let hosts_warning = check_hosts_warning(&site_name, None);
-                        if let Some(warning) = hosts_warning {
-                            this.set_notice(
+                        let (msg, level) = if let Some(warning) = hosts_warning {
+                            (
                                 format!("Created site `{site_name}`. {warning}"),
                                 NoticeLevel::Warning,
-                                cx,
-                            );
+                            )
                         } else {
-                            this.set_notice(
+                            (
                                 format!("Created site `{site_name}` with developer_mode enabled."),
                                 NoticeLevel::Success,
-                                cx,
-                            );
-                        }
+                            )
+                        };
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, level, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Create site failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Create site failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -931,6 +1127,11 @@ impl StudioStore {
             return;
         };
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(
+            format!("Migrate {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Migrating {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -959,11 +1160,28 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
-                    Ok(()) => this.set_notice("Site migration complete.", NoticeLevel::Success, cx),
+                    Ok(()) => {
+                        let msg = "Site migration complete.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                    }
                     Err(error) => {
-                        this.set_notice(format!("Migrate failed: {error}"), NoticeLevel::Error, cx)
+                        let msg = format!("Migrate failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -981,6 +1199,11 @@ impl StudioStore {
             return;
         };
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(
+            format!("Clear cache: {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Clearing cache for {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1009,15 +1232,28 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
-                    Ok(()) => this.set_notice("Cleared site cache.", NoticeLevel::Success, cx),
-                    Err(error) => {
-                        this.set_notice(
-                            format!("Clear cache failed: {error}"),
-                            NoticeLevel::Error,
+                    Ok(()) => {
+                        let msg = "Cleared site cache.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
-                        )
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                    }
+                    Err(error) => {
+                        let msg = format!("Clear cache failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1035,6 +1271,11 @@ impl StudioStore {
             return;
         };
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(
+            format!("Backup {}", input.site_name),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Backing up {}", input.site_name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1063,11 +1304,28 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
-                    Ok(()) => this.set_notice("Site backup completed.", NoticeLevel::Success, cx),
+                    Ok(()) => {
+                        let msg = "Site backup completed.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                    }
                     Err(error) => {
-                        this.set_notice(format!("Backup failed: {error}"), NoticeLevel::Error, cx)
+                        let msg = format!("Backup failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1089,6 +1347,11 @@ impl StudioStore {
         let provider = cx
             .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
             .then(|| zed_credentials_provider::global(cx));
+        let op_id = self.start_operation(
+            format!("Restore {}", input.site_name),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Restoring {}", input.site_name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1115,7 +1378,13 @@ impl StudioStore {
                                 buffer.push(line.to_string());
                             }
                         };
-                        restore_site(&bench, &input, &auth, node.node_bin_dir.as_deref(), &mut sink)
+                        restore_site(
+                            &bench,
+                            &input,
+                            &auth,
+                            node.node_bin_dir.as_deref(),
+                            &mut sink,
+                        )
                     })
                     .await
                 }
@@ -1129,11 +1398,28 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
-                    Ok(()) => this.set_notice("Site restore completed.", NoticeLevel::Success, cx),
+                    Ok(()) => {
+                        let msg = "Site restore completed.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                    }
                     Err(error) => {
-                        this.set_notice(format!("Restore failed: {error}"), NoticeLevel::Error, cx)
+                        let msg = format!("Restore failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1156,6 +1442,11 @@ impl StudioStore {
             .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
             .then(|| zed_credentials_provider::global(cx));
         let site_name = input.site_name.clone();
+        let op_id = self.start_operation(
+            format!("Drop site {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Dropping {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1196,18 +1487,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice(
-                            format!("Dropped site `{site_name}`."),
-                            NoticeLevel::Success,
+                        let msg = format!("Dropped site `{site_name}`.");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(format!("Drop site failed: {error}"), NoticeLevel::Error, cx)
+                        let msg = format!("Drop site failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1226,6 +1528,11 @@ impl StudioStore {
         };
         let data_dir = self.data_dir.clone();
         let app_name = input.app_name.clone();
+        let op_id = self.start_operation(
+            format!("Create app {app_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Creating app {app_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1254,22 +1561,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(_) => {
-                        this.set_notice(
-                            format!("Created app `{app_name}`."),
-                            NoticeLevel::Success,
+                        let msg = format!("Created app `{app_name}`.");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Create app failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Create app failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1288,6 +1602,11 @@ impl StudioStore {
         };
         let data_dir = self.data_dir.clone();
         let source = input.source.clone();
+        let op_id = self.start_operation(
+            format!("Get app {source}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Fetching app {source}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1316,18 +1635,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice(
-                            format!("Fetched app `{source}`."),
-                            NoticeLevel::Success,
+                        let msg = format!("Fetched app `{source}`.");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(format!("Get app failed: {error}"), NoticeLevel::Error, cx);
+                        let msg = format!("Get app failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1348,6 +1678,11 @@ impl StudioStore {
         let data_dir = self.data_dir.clone();
         let bench_path_for_reload = bench.realpath.clone();
         let site_for_reload = site_name.clone();
+        let op_id = self.start_operation(
+            format!("Install {app_name} on {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Installing {app_name} on {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1382,18 +1717,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice("App installed on site.", NoticeLevel::Success, cx);
+                        let msg = "App installed on site.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.load_site_apps(bench_path_for_reload, site_for_reload, cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Install app failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Install app failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1414,6 +1760,11 @@ impl StudioStore {
         let data_dir = self.data_dir.clone();
         let bench_path_for_reload = bench.realpath.clone();
         let site_for_reload = site_name.clone();
+        let op_id = self.start_operation(
+            format!("Uninstall {app_name} from {site_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Uninstalling {app_name} from {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1448,18 +1799,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice("App uninstalled from site.", NoticeLevel::Success, cx);
+                        let msg = "App uninstalled from site.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.load_site_apps(bench_path_for_reload, site_for_reload, cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Uninstall app failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Uninstall app failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1488,6 +1850,11 @@ impl StudioStore {
             .collect();
 
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(
+            format!("Remove app {app_name}"),
+            Some(bench.name.clone()),
+            cx,
+        );
         self.begin_busy(format!("Removing app {app_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1522,18 +1889,29 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(()) => {
-                        this.set_notice("App removed from bench.", NoticeLevel::Success, cx);
+                        let msg = "App removed from bench.".to_string();
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Remove app failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Remove app failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1560,6 +1938,7 @@ impl StudioStore {
             .cloned()
             .collect();
         let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation("Reassign ports", Some(bench.name.clone()), cx);
         self.begin_busy(format!("Reassigning ports for {}", bench.name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -1600,26 +1979,33 @@ impl StudioStore {
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
-                this.append_log_lines(lines, cx);
                 match result {
                     Ok(reassigned) => {
-                        this.set_notice(
-                            format!(
-                                "Reassigned ports (web: {}, backups: {}).",
-                                reassigned.block.webserver_port,
-                                reassigned.backups.len()
-                            ),
-                            NoticeLevel::Success,
+                        let msg = format!(
+                            "Assigned ports starting at :{} ({} backup file(s) created).",
+                            reassigned.block.webserver_port,
+                            reassigned.backups.len()
+                        );
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
                         this.refresh_benches(cx);
                     }
                     Err(error) => {
-                        this.set_notice(
-                            format!("Reassign ports failed: {error}"),
-                            NoticeLevel::Error,
+                        let msg = format!("Reassign ports failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
                             cx,
                         );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
                     }
                 }
             })
@@ -1737,11 +2123,6 @@ impl StudioStore {
             NoticeLevel::Success,
             cx,
         );
-    }
-
-    pub fn open_site_in_browser(&self, bench: &BenchInfo, site_name: &str, cx: &mut App) {
-        let url = site_browser_url(site_name, bench.ports);
-        cx.open_url(&url);
     }
 
     pub fn stop_owned_benches_sync(&self) {
