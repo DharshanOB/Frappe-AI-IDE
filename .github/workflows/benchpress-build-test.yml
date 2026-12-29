@@ -7,17 +7,28 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Which job(s) to run"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - test
+          - build
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.inputs.mode || 'all' }}
   cancel-in-progress: true
 
 jobs:
   test:
     name: Test (Linux)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'both' || inputs.mode == 'test' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -47,12 +58,12 @@ jobs:
           key: benchpress-test
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
 
-      - name: Run test.sh
+      - name: Run CI tests
         env:
           OUTPUT_DIR: outputs
         run: |
-          chmod +x ./test.sh
-          ./test.sh
+          chmod +x ./script/ci-test.sh
+          ./script/ci-test.sh
 
       - name: Publish test summary
         if: always()
@@ -78,6 +89,7 @@ jobs:
 
   build:
     name: Build (Linux)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'both' || inputs.mode == 'build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -107,12 +119,12 @@ jobs:
           key: benchpress-build
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
 
-      - name: Run build.sh
+      - name: Run CI build
         env:
           OUTPUT_DIR: outputs
         run: |
-          chmod +x ./build.sh
-          ./build.sh
+          chmod +x ./script/ci-build.sh
+          ./script/ci-build.sh
 
       - name: Publish build summary
         if: always()

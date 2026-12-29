@@ -1108,6 +1108,9 @@
     "agent": "claude",
     // Passes `--no-sandbox` to `frappe-runner.js` (required on Linux). Project settings cannot change it.
     "no_sandbox": false,
+    // Absolute path of an MCP tooling server script (e.g. `frappe-ide/extension/server/index.js`)
+    // passed via `--tooling` to `frappe-runner.js` for ACP/Antigravity runs. Project settings cannot change it.
+    "tooling": null,
   },
   "git_panel": {
     // Show "relative" or "absolute" dates in commit history.

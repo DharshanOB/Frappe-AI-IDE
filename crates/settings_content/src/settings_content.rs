@@ -1492,6 +1492,12 @@ pub struct GithubIssuesPanelSettingsContent {
     ///
     /// Default: false
     pub no_sandbox: Option<bool>,
+    /// Absolute path of an MCP tooling server script (for example, `frappe-ide/extension/server/index.js`)
+    /// passed via `--tooling` to `frappe-runner.js` when running an ACP/Antigravity agent. Read
+    /// from user settings only, never from a project.
+    ///
+    /// Default: null
+    pub tooling: Option<String>,
 }
 
 #[derive(

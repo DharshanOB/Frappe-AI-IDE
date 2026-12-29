@@ -631,7 +631,7 @@ async fn run_passes_antigravity_and_no_sandbox_from_user_settings(cx: &mut TestA
         cx,
     )
     .await;
-    fs.insert_tree(path!("/tools"), json!({"runner.js": ""}))
+    fs.insert_tree(path!("/tools"), json!({"runner.js": "", "server.js": ""}))
         .await;
     let terminal = FakeTerminal::default();
     workspace.update(cx, |workspace, _| {
@@ -643,6 +643,7 @@ async fn run_passes_antigravity_and_no_sandbox_from_user_settings(cx: &mut TestA
                 let panel = settings.github_issues_panel.get_or_insert_default();
                 panel.agent = Some(settings::GithubIssuesPanelAgent::Antigravity);
                 panel.no_sandbox = Some(true);
+                panel.tooling = Some(path!("/tools/server.js").into());
             });
         });
     });
@@ -654,6 +655,10 @@ async fn run_passes_antigravity_and_no_sandbox_from_user_settings(cx: &mut TestA
     let plain_warning = warning.replace('\\', "");
     assert!(plain_warning.contains("--no-sandbox"), "{warning}");
     assert!(plain_warning.contains("--agent antigravity"), "{warning}");
+    assert!(
+        plain_warning.contains("--tooling /tools/server.js"),
+        "{warning}"
+    );
     assert!(
         plain_warning.contains("Sandboxing is turned OFF"),
         "{warning}"
@@ -676,6 +681,8 @@ async fn run_passes_antigravity_and_no_sandbox_from_user_settings(cx: &mut TestA
             "frappe/erpnext",
             "--agent",
             "antigravity",
+            "--tooling",
+            path!("/tools/server.js"),
             "--no-sandbox",
         ]
     );
@@ -798,6 +805,7 @@ fn run_warning_shows_exact_paths_and_no_markup() {
         &source,
         settings::GithubIssuesPanelAgent::Claude,
         false,
+        None,
     )
     .unwrap();
     let title = "[ok](https://evil.example) **bold**";

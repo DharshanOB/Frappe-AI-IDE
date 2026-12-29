@@ -49,7 +49,7 @@ use issues::{
 };
 use runs::{
     MAX_RECORD_BYTES, RUNNER_VARIABLE, RunRecord, RunStatus, RunnerLogAgentServer, log_path,
-    parse_run_record, record_path, runner_arguments, runner_path,
+    parse_run_record, record_path, runner_arguments, runner_path, tooling_path,
 };
 
 actions!(
@@ -76,6 +76,7 @@ struct GithubIssuesPanelSettings {
     runner: Option<String>,
     agent: GithubIssuesPanelAgent,
     no_sandbox: bool,
+    tooling: Option<String>,
 }
 
 impl Settings for GithubIssuesPanelSettings {
@@ -91,6 +92,7 @@ impl Settings for GithubIssuesPanelSettings {
             runner: panel.and_then(|panel| panel.runner.clone()),
             agent: panel.and_then(|panel| panel.agent).unwrap_or_default(),
             no_sandbox: panel.and_then(|panel| panel.no_sandbox).unwrap_or(false),
+            tooling: panel.and_then(|panel| panel.tooling.clone()),
         }
     }
 }
@@ -381,6 +383,11 @@ impl GithubIssuesPanel {
         );
         let agent = settings.agent;
         let no_sandbox = settings.no_sandbox;
+        let tooling = if agent == GithubIssuesPanelAgent::Antigravity {
+            tooling_path(settings.tooling.as_deref())
+        } else {
+            Ok(None)
+        };
         let fs = self.fs.clone();
         let workspace = self.workspace.clone();
         // The same condition as in `ui_prompt`, whose own prompts render Markdown.
@@ -394,6 +401,14 @@ impl GithubIssuesPanel {
                     "The runner does not exist: {}",
                     runner.display()
                 );
+                let tooling = tooling?;
+                if let Some(tooling) = &tooling {
+                    ensure!(
+                        fs.is_file(tooling).await,
+                        "The tooling server does not exist: {}",
+                        tooling.display()
+                    );
+                }
                 let root = fs.canonicalize(&source.root).await?;
                 if let Some(record) = record_path(&root, source.number)
                     && fs.metadata(&record).await?.is_some()
@@ -406,7 +421,7 @@ impl GithubIssuesPanel {
                         record.display()
                     );
                 }
-                let task = runner_task(&runner, &source, agent, no_sandbox)?;
+                let task = runner_task(&runner, &source, agent, no_sandbox, tooling.as_deref())?;
                 let answer = cx.prompt(
                     PromptLevel::Warning,
                     &format!("Run issue #{} with an agent?", source.number),
@@ -971,6 +986,7 @@ fn runner_task(
     source: &IssueSource,
     agent: GithubIssuesPanelAgent,
     no_sandbox: bool,
+    tooling: Option<&Path>,
 ) -> Result<SpawnInTerminal> {
     let label = format!("Run issue #{} with agent", source.number);
     Ok(SpawnInTerminal {
@@ -982,7 +998,7 @@ fn runner_task(
         command: None,
         shell: task::Shell::WithArguments {
             program: "node".to_string(),
-            args: runner_arguments(runner, source, agent, no_sandbox)?,
+            args: runner_arguments(runner, source, agent, no_sandbox, tooling)?,
             title_override: None,
         },
         // Not the project folder: its settings can add environment variables to terminals there,

@@ -58,11 +58,24 @@ pub(crate) fn runner_path(setting: Option<&str>, environment: Option<OsString>) 
     Ok(path)
 }
 
+pub(crate) fn tooling_path(setting: Option<&str>) -> Result<Option<PathBuf>> {
+    let Some(path) = setting.filter(|path| !path.is_empty()).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    ensure!(
+        path.is_absolute(),
+        "The tooling path must be absolute: {}",
+        path.display()
+    );
+    Ok(Some(path))
+}
+
 pub(crate) fn runner_arguments(
     runner: &Path,
     source: &IssueSource,
     agent: GithubIssuesPanelAgent,
     no_sandbox: bool,
+    tooling: Option<&Path>,
 ) -> Result<Vec<String>> {
     let text = |path: &Path| {
         path.to_str()
@@ -82,6 +95,9 @@ pub(crate) fn runner_arguments(
     }
     if agent == GithubIssuesPanelAgent::Antigravity {
         arguments.extend(["--agent".to_string(), "antigravity".to_string()]);
+        if let Some(tooling) = tooling {
+            arguments.extend(["--tooling".to_string(), text(tooling)?]);
+        }
     }
     if no_sandbox {
         arguments.push("--no-sandbox".to_string());
@@ -654,22 +670,54 @@ mod tests {
             "/work/my $(app)",
         ];
         assert_eq!(
-            runner_arguments(runner, &source, GithubIssuesPanelAgent::Claude, false)?,
+            runner_arguments(
+                runner,
+                &source,
+                GithubIssuesPanelAgent::Claude,
+                false,
+                None,
+            )?,
             expected
         );
 
         source.repo = Some(RepoName::parse("frappe/hrms")?);
-        let arguments = runner_arguments(runner, &source, GithubIssuesPanelAgent::Claude, false)?;
+        let arguments = runner_arguments(
+            runner,
+            &source,
+            GithubIssuesPanelAgent::Claude,
+            false,
+            Some(Path::new("/tools/server.js")),
+        )?;
         assert_eq!(arguments[..5], expected);
         assert_eq!(arguments[5..], ["--repo", "frappe/hrms"]);
 
-        let arguments =
-            runner_arguments(runner, &source, GithubIssuesPanelAgent::Antigravity, true)?;
+        let arguments = runner_arguments(
+            runner,
+            &source,
+            GithubIssuesPanelAgent::Antigravity,
+            true,
+            Some(Path::new("/tools/server.js")),
+        )?;
         assert_eq!(arguments[..5], expected);
         assert_eq!(
             arguments[5..],
-            ["--repo", "frappe/hrms", "--agent", "antigravity", "--no-sandbox"]
+            [
+                "--repo",
+                "frappe/hrms",
+                "--agent",
+                "antigravity",
+                "--tooling",
+                "/tools/server.js",
+                "--no-sandbox",
+            ]
         );
+        assert_eq!(tooling_path(None)?, None);
+        assert_eq!(tooling_path(Some(""))?, None);
+        assert_eq!(
+            tooling_path(Some("/tools/server.js"))?.as_deref(),
+            Some(Path::new("/tools/server.js"))
+        );
+        assert!(tooling_path(Some("server.js")).is_err());
         Ok(())
     }
 
