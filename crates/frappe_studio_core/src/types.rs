@@ -40,10 +40,28 @@ pub enum BenchRunMode {
     Debug,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchManager {
+    Pilot,
+    #[default]
+    Bench,
+}
+
+impl BenchManager {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pilot => "Pilot",
+            Self::Bench => "Bench",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BenchSource {
     Workspace,
+    Pilot,
     ScanRoot,
     Manual,
 }
@@ -98,6 +116,8 @@ pub struct BenchInfo {
     pub name: String,
     pub path: PathBuf,
     pub realpath: PathBuf,
+    #[serde(default)]
+    pub manager: BenchManager,
     pub source: BenchSource,
     pub status: BenchStatus,
     pub diagnostic: Option<String>,
@@ -107,6 +127,8 @@ pub struct BenchInfo {
     pub node_path: Option<PathBuf>,
     pub node_version_override: Option<String>,
     pub ports: Option<PortBlock>,
+    pub admin_url: Option<String>,
+    pub db_type: Option<String>,
     pub dns_multitenant: bool,
     pub is_slow_wsl_mount: bool,
     pub apps: Vec<AppInfo>,
@@ -192,9 +214,12 @@ pub struct NodeRuntimeSelection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateBenchInput {
+    #[serde(default)]
+    pub manager: BenchManager,
     pub name: String,
     pub parent_dir: PathBuf,
     pub branch: String,
+    pub database: Option<String>,
     pub python_version: Option<String>,
     pub node_version: Option<String>,
     pub skip_assets: bool,

@@ -11,6 +11,7 @@ pub mod debugger_config;
 pub mod health_checker;
 pub mod mcp;
 pub mod oobe_credentials;
+pub mod pilot;
 pub mod port_allocator;
 pub mod process_registry;
 pub mod runtime_resolver;

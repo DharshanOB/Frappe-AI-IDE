@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 
+use crate::pilot::locate_pilot;
 use crate::runtime_resolver::which_binary;
 use crate::types::{HealthItem, HealthItemStatus, HealthReport, HostEnvironment};
 
@@ -36,14 +37,52 @@ pub fn detect_host_environment() -> HostEnvironment {
 
 pub fn check_health() -> HealthReport {
     let environment = detect_host_environment();
+    let pilot_install = locate_pilot();
+    let has_pilot = pilot_install.is_some();
+    let has_bench = which_binary("bench").is_some();
+
+    let pilot_item = match pilot_install {
+        Some(install) => {
+            let version = read_tool_version(&install.executable, &["--version"]);
+            HealthItem {
+                id: "pilot".to_string(),
+                label: "Frappe Pilot CLI".to_string(),
+                required: true,
+                status: HealthItemStatus::Ok,
+                version,
+                detail: Some(install.executable.display().to_string()),
+                guidance: None,
+            }
+        }
+        None => HealthItem {
+            id: "pilot".to_string(),
+            label: "Frappe Pilot CLI".to_string(),
+            required: !has_bench,
+            status: if has_bench {
+                HealthItemStatus::Warning
+            } else {
+                HealthItemStatus::Missing
+            },
+            version: None,
+            detail: Some("`pilot` not found on PATH or in ~/pilot/bin.".to_string()),
+            guidance: Some(
+                "Install Frappe Pilot with `curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | bash`."
+                    .to_string(),
+            ),
+        },
+    };
+
+    let bench_item = check_cli_tool(
+        "bench",
+        "Legacy Bench CLI (fallback)",
+        !has_pilot && has_bench,
+        &["--version"],
+        "Optional fallback for legacy benches: `uv tool install frappe-bench`.",
+    );
+
     let items = vec![
-        check_cli_tool(
-            "bench",
-            "Frappe Bench CLI",
-            true,
-            &["--version"],
-            "Install with `uv tool install frappe-bench` or `pipx install frappe-bench`.",
-        ),
+        pilot_item,
+        bench_item,
         check_redis_binary(),
         check_mariadb(environment),
         check_cli_tool(
@@ -206,6 +245,7 @@ mod tests {
     fn health_report_includes_expected_core_checks() {
         let report = check_health();
         let ids: Vec<&str> = report.items.iter().map(|item| item.id.as_str()).collect();
+        assert!(ids.contains(&"pilot"));
         assert!(ids.contains(&"bench"));
         assert!(ids.contains(&"redis-server"));
         assert!(ids.contains(&"mariadb"));

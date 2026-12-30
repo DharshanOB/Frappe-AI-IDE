@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::types::{BenchInfo, BenchRunMode, BenchStatus, RunningBenchRecord};
+use crate::pilot::read_pilot_bench_pid;
+use crate::types::{BenchInfo, BenchManager, BenchRunMode, BenchStatus, RunningBenchRecord};
 
 const RUNNING_BENCHES_FILE: &str = "running-benches.json";
 const LOCKS_SUBDIR: &str = "locks";
@@ -331,6 +332,15 @@ pub fn apply_records_to_benches(
             }
             None => {
                 bench.owner_window_id = None;
+                if bench.manager == BenchManager::Pilot {
+                    if let Some(pid) = read_pilot_bench_pid(&bench.realpath)
+                        .filter(|pid| is_process_alive(*pid))
+                    {
+                        bench.status = BenchStatus::Running;
+                        bench.pgid = Some(pid);
+                        continue;
+                    }
+                }
                 bench.pgid = None;
                 if bench.diagnostic.is_some() {
                     bench.status = BenchStatus::Degraded;
@@ -356,6 +366,7 @@ mod tests {
             name: "sample".into(),
             path: path.to_path_buf(),
             realpath: path.to_path_buf(),
+            manager: BenchManager::Bench,
             source: BenchSource::ScanRoot,
             status: BenchStatus::Stopped,
             diagnostic: None,
@@ -365,6 +376,8 @@ mod tests {
             node_path: None,
             node_version_override: None,
             ports: None,
+            admin_url: None,
+            db_type: None,
             dns_multitenant: true,
             is_slow_wsl_mount: false,
             apps: Vec::new(),

@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::types::{AppInfo, BenchInfo, BenchSource, BenchStatus, PortBlock, SiteAppsStatus, SiteInfo};
+use crate::pilot::{locate_pilot, parse_pilot_bench_toml};
+use crate::types::{
+    AppInfo, BenchInfo, BenchManager, BenchSource, BenchStatus, PortBlock, SiteAppsStatus, SiteInfo,
+};
 
 const IGNORED_SITE_ENTRIES: &[&str] = &[
     "assets",
@@ -16,6 +19,7 @@ pub struct DiscoverBenchesOptions {
     pub workspace_folders: Vec<PathBuf>,
     pub scan_roots: Vec<PathBuf>,
     pub manual_benches: Vec<PathBuf>,
+    pub pilot_benches_dir: Option<PathBuf>,
     pub home_dir: Option<PathBuf>,
 }
 
@@ -108,6 +112,9 @@ pub fn inspect_bench(bench_path: &Path, source: BenchSource) -> Option<BenchInfo
         return None;
     }
 
+    let bench_toml_path = bench_path.join("bench.toml");
+    let is_pilot = bench_toml_path.is_file();
+
     let sites_dir = bench_path.join("sites");
     let frappe_dir = bench_path.join("apps").join("frappe");
     let procfile_path = bench_path.join("Procfile");
@@ -116,19 +123,43 @@ pub fn inspect_bench(bench_path: &Path, source: BenchSource) -> Option<BenchInfo
     let has_sites = sites_dir.is_dir();
     let has_frappe = frappe_dir.is_dir();
     let has_procfile = procfile_path.is_file();
-    let has_env = env_dir.is_dir();
+    let has_env = env_dir.is_dir() || bench_path.join(".venv").is_dir();
 
-    if !has_sites || (!has_frappe && !has_procfile && !has_env) {
+    if !is_pilot && (!has_sites || (!has_frappe && !has_procfile && !has_env)) {
         return None;
     }
 
     let realpath = fs::canonicalize(bench_path).unwrap_or_else(|_| bench_path.to_path_buf());
     let mut diagnostics = Vec::new();
-    if !has_env {
+
+    let pilot_toml = if is_pilot {
+        match fs::read_to_string(&bench_toml_path)
+            .ok()
+            .map(|raw| parse_pilot_bench_toml(&raw))
+        {
+            Some(Ok(parsed)) => Some(parsed),
+            Some(Err(error)) => {
+                diagnostics.push(format!("Malformed bench.toml: {error}"));
+                None
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    if is_pilot {
+        if !has_sites && !has_env {
+            diagnostics.push(
+                "Uninitialized Pilot bench (run Initialize or Start to launch Setup Wizard)"
+                    .to_string(),
+            );
+        }
+    } else if !has_env {
         diagnostics.push("Missing env/ directory (incomplete bench init)".to_string());
     }
 
-    let python_path = resolve_python_path(&env_dir);
+    let python_path = resolve_python_path(bench_path);
     let parsed_procfile = fs::read_to_string(&procfile_path)
         .ok()
         .map(|text| parse_procfile(&text))
@@ -156,20 +187,37 @@ pub fn inspect_bench(bench_path: &Path, source: BenchSource) -> Option<BenchInfo
         .map(str::to_string)
         .unwrap_or_else(|| bench_path.display().to_string());
 
+    let manager = if is_pilot {
+        BenchManager::Pilot
+    } else {
+        BenchManager::Bench
+    };
+    let ports = common_config
+        .ports
+        .or_else(|| pilot_toml.as_ref().and_then(|parsed| parsed.ports));
+    let frappe_branch = frappe_app
+        .and_then(|app| app.branch.clone())
+        .or_else(|| pilot_toml.as_ref().and_then(|parsed| parsed.frappe_branch.clone()));
+    let admin_url = pilot_toml.as_ref().and_then(|parsed| parsed.admin_url.clone());
+    let db_type = pilot_toml.as_ref().and_then(|parsed| parsed.db_type.clone());
+
     Some(BenchInfo {
         name,
         path: bench_path.to_path_buf(),
         realpath: realpath.clone(),
+        manager,
         source,
         status,
         diagnostic: (!diagnostics.is_empty()).then(|| diagnostics.join("; ")),
-        frappe_branch: frappe_app.and_then(|app| app.branch.clone()),
+        frappe_branch,
         frappe_version: frappe_app.and_then(|app| app.version.clone()),
         python_path,
         node_path: parsed_procfile.pinned_node_path,
         node_version_override: None,
-        ports: common_config.ports,
-        dns_multitenant: common_config.dns_multitenant,
+        ports,
+        admin_url,
+        db_type,
+        dns_multitenant: if is_pilot { true } else { common_config.dns_multitenant },
         is_slow_wsl_mount: is_slow_wsl_mount(bench_path) || is_slow_wsl_mount(&realpath),
         apps,
         sites,
@@ -197,6 +245,25 @@ pub fn discover_benches(options: &DiscoverBenchesOptions) -> Vec<BenchInfo> {
     for folder in &options.workspace_folders {
         let expanded = expand_home(folder, home);
         add_if_unique(find_enclosing_bench(&expanded));
+    }
+
+    let pilot_dir = options
+        .pilot_benches_dir
+        .clone()
+        .or_else(|| locate_pilot().and_then(|install| install.benches_dir));
+    if let Some(pilot_benches_dir) = pilot_dir {
+        let expanded = expand_home(&pilot_benches_dir, home);
+        if let Ok(entries) = fs::read_dir(&expanded) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            subdirs.sort();
+            for subdir in subdirs {
+                add_if_unique(inspect_bench(&subdir, BenchSource::Pilot));
+            }
+        }
     }
 
     for root in &options.scan_roots {
@@ -234,11 +301,13 @@ fn find_enclosing_bench(start_dir: &Path) -> Option<BenchInfo> {
     }
 }
 
-fn resolve_python_path(env_dir: &Path) -> Option<PathBuf> {
-    for candidate in ["python", "python3"] {
-        let full_path = env_dir.join("bin").join(candidate);
-        if full_path.is_file() {
-            return Some(full_path);
+fn resolve_python_path(bench_path: &Path) -> Option<PathBuf> {
+    for env_subdir in ["env", ".venv"] {
+        for candidate in ["python", "python3"] {
+            let full_path = bench_path.join(env_subdir).join("bin").join(candidate);
+            if full_path.is_file() {
+                return Some(full_path);
+            }
         }
     }
     None
@@ -529,12 +598,14 @@ watch: bench watch
             workspace_folders: vec![bench.join("apps/custom_app")],
             scan_roots: vec![temp.path().to_path_buf()],
             manual_benches: vec![bench.clone()],
+            pilot_benches_dir: Some(temp.path().join("no-pilot")),
             home_dir: None,
         });
 
         assert_eq!(discovered.len(), 1);
         let found = &discovered[0];
         assert_eq!(found.name, "my-bench");
+        assert_eq!(found.manager, BenchManager::Bench);
         assert_eq!(found.source, BenchSource::Workspace);
         assert_eq!(found.status, BenchStatus::Stopped);
         assert_eq!(found.frappe_branch.as_deref(), Some("version-16"));
@@ -552,6 +623,65 @@ watch: bench watch
         assert_eq!(found.sites.len(), 1);
         assert!(found.sites[0].developer_mode);
         assert_eq!(found.apps.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn discovers_pilot_benches_from_bench_toml() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pilot_benches = temp.path().join("pilot-benches");
+        let bench = pilot_benches.join("dev-main");
+        fs::create_dir_all(&bench)?;
+        fs::write(
+            bench.join("bench.toml"),
+            r#"
+[bench]
+name = "dev-main"
+python = "3.14"
+http_port = 8020
+socketio_port = 9020
+db_type = "mariadb"
+
+[[apps]]
+name = "frappe"
+repo = "https://github.com/frappe/frappe"
+branch = "version-16"
+
+[redis]
+cache_port = 13020
+queue_port = 11020
+
+[admin]
+port = 8022
+"#,
+        )?;
+
+        let discovered = discover_benches(&DiscoverBenchesOptions {
+            workspace_folders: Vec::new(),
+            scan_roots: Vec::new(),
+            manual_benches: Vec::new(),
+            pilot_benches_dir: Some(pilot_benches),
+            home_dir: None,
+        });
+
+        assert_eq!(discovered.len(), 1);
+        let found = &discovered[0];
+        assert_eq!(found.name, "dev-main");
+        assert_eq!(found.manager, BenchManager::Pilot);
+        assert_eq!(found.source, BenchSource::Pilot);
+        assert_eq!(found.frappe_branch.as_deref(), Some("version-16"));
+        assert_eq!(found.db_type.as_deref(), Some("mariadb"));
+        assert_eq!(found.admin_url.as_deref(), Some("http://127.0.0.1:8022"));
+        assert_eq!(
+            found.ports,
+            Some(PortBlock {
+                webserver_port: 8020,
+                socketio_port: 9020,
+                redis_queue_port: 11020,
+                redis_cache_port: 13020,
+            })
+        );
+        assert!(found.diagnostic.is_some());
         Ok(())
     }
 }

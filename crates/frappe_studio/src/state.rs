@@ -6,14 +6,17 @@ use anyhow::{Context as _, Result, bail};
 use chrono::Utc;
 use collections::HashMap;
 use frappe_studio_core::{
-    BackupSiteInput, BenchInfo, BenchRunMode, CreateAppInput, CreateBenchInput, CreateSiteInput,
-    DbAuthCredentials, DropSiteInput, GetAppInput, HealthReport, MariadbAuthMode, RestoreSiteInput,
-    RunningBenchRecord, SiteAppsResult, SiteAppsStatus,
+    BackupSiteInput, BenchInfo, BenchManager, BenchRunMode, BenchSource, CreateAppInput,
+    CreateBenchInput, CreateSiteInput, DbAuthCredentials, DropSiteInput, GetAppInput, HealthReport,
+    MariadbAuthMode, RestoreSiteInput, RunningBenchRecord, SiteAppsResult, SiteAppsStatus,
     app_scaffolder::{
         create_app, get_app, install_app_on_site, remove_app, uninstall_app_from_site,
     },
     bench_discovery::{DiscoverBenchesOptions, discover_benches},
-    bench_runner::{create_bench, list_site_apps, run_bench_command, spawn_bench_process},
+    bench_runner::{
+        build_bench_assets, create_bench, init_pilot_bench, list_site_apps, run_bench_command,
+        run_frappe_cli_command, site_console_command, spawn_bench_process, stop_bench_process,
+    },
     debugger_config::generate_zed_debug_config,
     health_checker::check_health,
     oobe_credentials::{default_oobe_credentials_path, read_oobe_credentials},
@@ -21,9 +24,7 @@ use frappe_studio_core::{
         allocate_free_port_block, apply_port_block_to_bench, default_is_port_free,
         detect_port_conflicts,
     },
-    process_registry::{
-        BenchLock, ProcessRegistry, bench_log_path, default_data_dir, stop_process_group,
-    },
+    process_registry::{BenchLock, ProcessRegistry, bench_log_path, default_data_dir},
     runtime_resolver::{resolve_existing_bench_node, which_binary},
     site_manager::{
         backup_site, check_hosts_warning, clear_site_cache, create_site, drop_site, migrate_site,
@@ -306,6 +307,7 @@ impl StudioStore {
             workspace_folders,
             scan_roots: settings.scan_roots.iter().map(PathBuf::from).collect(),
             manual_benches: settings.manual_benches.iter().map(PathBuf::from).collect(),
+            pilot_benches_dir: None,
             home_dir: None,
         };
         let data_dir = self.data_dir.clone();
@@ -639,10 +641,11 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
-        let Some(pgid) = bench.pgid else {
+        if !bench.status.is_running() && bench.pgid.is_none() {
             self.set_notice("Bench is not running.", NoticeLevel::Info, cx);
             return;
-        };
+        }
+        let pgid = bench.pgid;
 
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation("Stop bench", Some(bench.name.clone()), cx);
@@ -652,7 +655,7 @@ impl StudioStore {
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
-                    stop_process_group(pgid, STOP_GRACE_TIMEOUT)?;
+                    stop_bench_process(&bench, pgid, STOP_GRACE_TIMEOUT)?;
                     let registry = ProcessRegistry::new(data_dir);
                     registry.unregister(&bench.realpath)?;
                     Ok(())
@@ -741,21 +744,18 @@ impl StudioStore {
         let label = format!("Bench Console: {site_name}");
         let mut env = collections::HashMap::default();
         env.insert("FRAPPE_DOCKER_BUILD".to_string(), "1".to_string());
+        let (program, args, cwd) = site_console_command(bench, site_name);
         let task = SpawnInTerminal {
             id: TaskId(format!("frappe-studio-console-{site_name}")),
             full_label: label.clone(),
             label,
             command: None,
             shell: task::Shell::WithArguments {
-                program: "bench".to_string(),
-                args: vec![
-                    "--site".to_string(),
-                    site_name.to_string(),
-                    "console".to_string(),
-                ],
+                program,
+                args,
                 title_override: None,
             },
-            cwd: Some(bench.path.clone()),
+            cwd: Some(cwd),
             env,
             use_new_terminal: true,
             allow_concurrent_runs: true,
@@ -769,6 +769,132 @@ impl StudioStore {
                 workspace.spawn_in_terminal(task, window, cx).detach();
             })
             .log_err();
+    }
+
+    pub fn build_assets_action(&mut self, bench_path: PathBuf, cx: &mut Context<Self>) {
+        let Some(bench) = self.find_bench(&bench_path).cloned() else {
+            return;
+        };
+        let label = "Build assets".to_string();
+        let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
+        self.begin_busy(label.clone(), cx);
+
+        self.operation_task = cx.spawn(async move |this, cx| {
+            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+            let captured_bg = captured.clone();
+            let result: Result<()> = cx
+                .background_spawn(async move {
+                    let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
+                    let node = resolve_existing_bench_node(
+                        bench.node_version_override.as_deref(),
+                        bench.node_path.as_deref(),
+                    );
+                    let mut sink = |line: &str| {
+                        if let Ok(mut buffer) = captured_bg.lock() {
+                            buffer.push(line.to_string());
+                        }
+                    };
+                    build_bench_assets(&bench, node.node_bin_dir.as_deref(), &mut sink)
+                })
+                .await;
+
+            let lines = captured
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+
+            this.update(cx, |this, cx| {
+                this.end_busy(cx);
+                match result {
+                    Ok(()) => {
+                        let msg = format!("{label} completed.");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                        this.refresh_benches(cx);
+                    }
+                    Err(error) => {
+                        let msg = format!("{label} failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
+                    }
+                }
+            })
+            .log_err();
+        });
+    }
+
+    pub fn init_pilot_bench_action(&mut self, bench_path: PathBuf, cx: &mut Context<Self>) {
+        let Some(bench) = self.find_bench(&bench_path).cloned() else {
+            return;
+        };
+        let label = format!("Initialize Pilot bench {}", bench.name);
+        let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
+        self.begin_busy(label.clone(), cx);
+
+        self.operation_task = cx.spawn(async move |this, cx| {
+            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+            let captured_bg = captured.clone();
+            let result: Result<()> = cx
+                .background_spawn(async move {
+                    let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
+                    let mut sink = |line: &str| {
+                        if let Ok(mut buffer) = captured_bg.lock() {
+                            buffer.push(line.to_string());
+                        }
+                    };
+                    init_pilot_bench(&bench, false, &mut sink)
+                })
+                .await;
+
+            let lines = captured
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+
+            this.update(cx, |this, cx| {
+                this.end_busy(cx);
+                match result {
+                    Ok(()) => {
+                        let msg = format!("Initialized Pilot bench `{}`.", bench.name);
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                        this.refresh_benches(cx);
+                    }
+                    Err(error) => {
+                        let msg = format!("Pilot init failed: {error}");
+                        this.finish_operation(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
+                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
+                    }
+                }
+            })
+            .log_err();
+        });
     }
 
     pub fn run_bench_cli_action(
@@ -801,7 +927,7 @@ impl StudioStore {
                             buffer.push(line.to_string());
                         }
                     };
-                    run_bench_command(&bench.path, &args, node.node_bin_dir.as_deref(), &[], &mut sink)?;
+                    run_frappe_cli_command(&bench, &args, node.node_bin_dir.as_deref(), &[], &mut sink)?;
                     Ok(())
                 })
                 .await;
@@ -873,16 +999,22 @@ impl StudioStore {
                 this.end_busy(cx);
                 match result {
                     Ok(created) => {
-                        let path_str = created.realpath.to_string_lossy().into_owned();
-                        settings::update_settings_file(fs, cx, move |settings, _| {
-                            let section = settings.frappe_studio.get_or_insert_default();
-                            let list = section.manual_benches.get_or_insert_default();
-                            if !list.contains(&path_str) {
-                                list.push(path_str);
-                            }
-                        });
+                        if created.source != BenchSource::Pilot {
+                            let path_str = created.realpath.to_string_lossy().into_owned();
+                            settings::update_settings_file(fs, cx, move |settings, _| {
+                                let section = settings.frappe_studio.get_or_insert_default();
+                                let list = section.manual_benches.get_or_insert_default();
+                                if !list.contains(&path_str) {
+                                    list.push(path_str);
+                                }
+                            });
+                        }
                         this.selected_bench_path = Some(created.realpath.clone());
-                        let msg = format!("Created bench `{}`.", created.name);
+                        let msg = format!(
+                            "Created {} bench `{}`.",
+                            created.manager.label(),
+                            created.name
+                        );
                         this.finish_operation(
                             &op_id,
                             ActivityStatus::Succeeded,
@@ -1039,7 +1171,8 @@ impl StudioStore {
         self.begin_busy(format!("Creating site {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let db_auth = resolve_db_auth(
+            let db_auth = resolve_db_auth_for_bench(
+                bench.manager,
                 settings.mariadb_auth_mode,
                 settings.mariadb_root_username,
                 provider,
@@ -1355,7 +1488,8 @@ impl StudioStore {
         self.begin_busy(format!("Restoring {}", input.site_name), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let db_auth = resolve_db_auth(
+            let db_auth = resolve_db_auth_for_bench(
+                bench.manager,
                 settings.mariadb_auth_mode,
                 settings.mariadb_root_username,
                 provider,
@@ -1450,7 +1584,8 @@ impl StudioStore {
         self.begin_busy(format!("Dropping {site_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let db_auth = resolve_db_auth(
+            let db_auth = resolve_db_auth_for_bench(
+                bench.manager,
                 settings.mariadb_auth_mode,
                 settings.mariadb_root_username,
                 provider,
@@ -1923,6 +2058,14 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if bench.manager == BenchManager::Pilot {
+            self.set_notice(
+                "Pilot benches manage ports in `bench.toml` (edit `bench.toml` or open Pilot Admin UI).",
+                NoticeLevel::Info,
+                cx,
+            );
+            return;
+        }
         if bench.status.is_running() {
             self.set_notice(
                 "Stop the bench before reassigning its ports.",
@@ -2148,6 +2291,24 @@ impl StudioStore {
         self.is_busy = false;
         self.busy_label = None;
         cx.notify();
+    }
+}
+
+async fn resolve_db_auth_for_bench(
+    manager: BenchManager,
+    mode: MariadbAuthMode,
+    root_username: Option<String>,
+    provider: Option<Arc<dyn credentials_provider::CredentialsProvider>>,
+    cx: &gpui::AsyncApp,
+) -> Result<DbAuthCredentials> {
+    match resolve_db_auth(mode, root_username.clone(), provider, cx).await {
+        Ok(creds) => Ok(creds),
+        Err(_) if manager == BenchManager::Pilot => Ok(DbAuthCredentials {
+            mode,
+            root_password: None,
+            root_username,
+        }),
+        Err(error) => Err(error),
     }
 }
 

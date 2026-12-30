@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
 use frappe_studio_core::{
-    APP_PRESETS, AppInfo, BackupSiteInput, BenchInfo, BenchRunMode, BenchSource, CreateAppInput,
-    CreateBenchInput, CreateSiteInput, DropSiteInput, GetAppInput, HealthItemStatus, HealthReport,
-    RestoreSiteInput, SiteAppsStatus, SiteInfo, site_manager::site_browser_url,
+    APP_PRESETS, AppInfo, BackupSiteInput, BenchInfo, BenchManager, BenchRunMode, BenchSource,
+    CreateAppInput, CreateBenchInput, CreateSiteInput, DropSiteInput, GetAppInput,
+    HealthItemStatus, HealthReport, RestoreSiteInput, SiteAppsStatus, SiteInfo,
+    pilot::{default_pilot_benches_dir, locate_pilot},
+    site_manager::site_browser_url,
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
@@ -212,6 +214,8 @@ pub struct FrappeStudioDashboard {
     active_drawer: ActiveDrawer,
     density: UiDensity,
     show_health_details: bool,
+    new_bench_manager: BenchManager,
+    new_bench_database: &'static str,
     new_bench_skip_assets: bool,
     drop_backup_before_drop: bool,
     create_app_git_repo: bool,
@@ -237,6 +241,12 @@ impl FrappeStudioDashboard {
         });
         let inputs = FormInputs::new(window, cx);
 
+        let default_manager = if locate_pilot().is_some() {
+            BenchManager::Pilot
+        } else {
+            BenchManager::Bench
+        };
+
         Self {
             workspace,
             store,
@@ -245,6 +255,8 @@ impl FrappeStudioDashboard {
             active_drawer: ActiveDrawer::None,
             density: UiDensity::Comfortable,
             show_health_details: false,
+            new_bench_manager: default_manager,
+            new_bench_database: "mariadb",
             new_bench_skip_assets: false,
             drop_backup_before_drop: true,
             create_app_git_repo: true,
@@ -540,7 +552,8 @@ impl FrappeStudioDashboard {
                                                     .when(!compact, |col| {
                                                         col.child(
                                                             Label::new(format!(
-                                                                "{} · {} site(s) · {} app(s)",
+                                                                "{} · {} · {} site(s) · {} app(s)",
+                                                                bench.manager.label(),
                                                                 bench.status.label(),
                                                                 bench.sites.len(),
                                                                 bench.apps.len()
@@ -1111,6 +1124,12 @@ impl FrappeStudioDashboard {
             ActiveDrawer::None => None,
             ActiveDrawer::NewBench => {
                 let skip_assets = self.new_bench_skip_assets;
+                let selected_manager = self.new_bench_manager;
+                let is_pilot = selected_manager == BenchManager::Pilot;
+                let selected_db = self.new_bench_database;
+                let pilot_dir_hint = default_pilot_benches_dir(None)
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "~/pilot/benches".to_string());
                 let parent_picker = self.render_path_picker_row(
                     "browse-new-bench-parent",
                     self.inputs.new_bench_parent.clone(),
@@ -1121,32 +1140,126 @@ impl FrappeStudioDashboard {
                 );
                 let body = v_flex()
                     .gap_2p5()
-                    .child(div().w_full().min_w_0().child(self.inputs.new_bench_name.clone()))
-                    .child(parent_picker)
                     .child(
                         h_flex()
                             .w_full()
                             .flex_wrap()
-                            .gap_2()
+                            .items_center()
+                            .gap_1p5()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(200.))
-                                    .child(self.inputs.new_bench_branch.clone()),
+                                Label::new("Manager:")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(200.))
-                                    .child(self.inputs.new_bench_python.clone()),
+                                Button::new("new-bench-mgr-pilot", "Frappe Pilot (Recommended)")
+                                    .style(if is_pilot {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Subtle
+                                    })
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.new_bench_manager = BenchManager::Pilot;
+                                        cx.notify();
+                                    })),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(200.))
-                                    .child(self.inputs.new_bench_node.clone()),
+                                Button::new("new-bench-mgr-bench", "Legacy Bench")
+                                    .style(if !is_pilot {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Subtle
+                                    })
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.new_bench_manager = BenchManager::Bench;
+                                        cx.notify();
+                                    })),
                             ),
                     )
+                    .child(div().w_full().min_w_0().child(self.inputs.new_bench_name.clone()))
+                    .when(is_pilot, |form| {
+                        form.child(
+                            div().w_full().min_w_0().child(
+                                Label::new(format!(
+                                    "Pilot manages benches in `{pilot_dir_hint}/<name>` with `bench.toml` and `uv`."
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                            ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_branch.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Label::new("Database:")
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .children(["mariadb", "postgres", "sqlite"].into_iter().map(
+                                            |engine| {
+                                                Button::new(
+                                                    SharedString::from(format!(
+                                                        "pilot-db-{engine}"
+                                                    )),
+                                                    engine,
+                                                )
+                                                .style(if selected_db == engine {
+                                                    ButtonStyle::Filled
+                                                } else {
+                                                    ButtonStyle::Subtle
+                                                })
+                                                .size(ButtonSize::Compact)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.new_bench_database = engine;
+                                                    cx.notify();
+                                                }))
+                                            },
+                                        )),
+                                ),
+                        )
+                    })
+                    .when(!is_pilot, |form| {
+                        form.child(parent_picker).child(
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_branch.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_python.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .child(self.inputs.new_bench_node.clone()),
+                                ),
+                        )
+                    })
                     .child(
                         Checkbox::new(
                             "new-bench-skip-assets",
@@ -1156,7 +1269,11 @@ impl FrappeStudioDashboard {
                                 ToggleState::Unselected
                             },
                         )
-                        .label("Skip asset build (--skip-assets)")
+                        .label(if is_pilot {
+                            "Skip frontend build (--skip-frontend)"
+                        } else {
+                            "Skip asset build (--skip-assets)"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_bench_skip_assets = !this.new_bench_skip_assets;
                             cx.notify();
@@ -1164,29 +1281,39 @@ impl FrappeStudioDashboard {
                     )
                     .child(
                         h_flex().gap_2().child(
-                            Button::new("submit-new-bench", "Create Bench")
-                                .style(ButtonStyle::Filled)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let input = CreateBenchInput {
-                                        name: this.inputs.new_bench_name.read(cx).text(cx),
-                                        parent_dir: PathBuf::from(
-                                            this.inputs.new_bench_parent.read(cx).text(cx).trim(),
-                                        ),
-                                        branch: this.inputs.new_bench_branch.read(cx).text(cx),
-                                        python_version: non_empty(
-                                            this.inputs.new_bench_python.read(cx).text(cx),
-                                        ),
-                                        node_version: non_empty(
-                                            this.inputs.new_bench_node.read(cx).text(cx),
-                                        ),
-                                        skip_assets: this.new_bench_skip_assets,
-                                    };
-                                    this.close_drawer(cx);
-                                    this.active_tab = DashboardTab::Activity;
-                                    this.store.update(cx, |store, cx| {
-                                        store.create_new_bench(input, cx);
-                                    });
-                                })),
+                            Button::new(
+                                "submit-new-bench",
+                                if is_pilot {
+                                    "Create Pilot Bench"
+                                } else {
+                                    "Create Legacy Bench"
+                                },
+                            )
+                            .style(ButtonStyle::Filled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let input = CreateBenchInput {
+                                    manager: this.new_bench_manager,
+                                    name: this.inputs.new_bench_name.read(cx).text(cx),
+                                    parent_dir: PathBuf::from(
+                                        this.inputs.new_bench_parent.read(cx).text(cx).trim(),
+                                    ),
+                                    branch: this.inputs.new_bench_branch.read(cx).text(cx),
+                                    database: (this.new_bench_manager == BenchManager::Pilot)
+                                        .then(|| this.new_bench_database.to_string()),
+                                    python_version: non_empty(
+                                        this.inputs.new_bench_python.read(cx).text(cx),
+                                    ),
+                                    node_version: non_empty(
+                                        this.inputs.new_bench_node.read(cx).text(cx),
+                                    ),
+                                    skip_assets: this.new_bench_skip_assets,
+                                };
+                                this.close_drawer(cx);
+                                this.active_tab = DashboardTab::Activity;
+                                this.store.update(cx, |store, cx| {
+                                    store.create_new_bench(input, cx);
+                                });
+                            })),
                         ),
                     );
                 Some(self.render_drawer_frame("Create New Frappe Bench", body, cx))
@@ -1670,8 +1797,12 @@ impl FrappeStudioDashboard {
 
     fn render_bench_header(&self, bench: &BenchInfo, cx: &mut Context<Self>) -> impl IntoElement {
         let is_running = bench.status.is_running();
+        let is_pilot = bench.manager == BenchManager::Pilot;
+        let needs_pilot_init =
+            is_pilot && bench.python_path.is_none() && bench.sites.is_empty();
         let bench_for_start = bench.realpath.clone();
         let bench_for_debug = bench.realpath.clone();
+        let bench_for_init = bench.realpath.clone();
         let bench_for_stop = bench.realpath.clone();
         let bench_for_logs = bench.clone();
         let bench_for_migrate = bench.realpath.clone();
@@ -1684,6 +1815,7 @@ impl FrappeStudioDashboard {
             .sites
             .first()
             .map(|site| site_browser_url(&site.name, bench.ports));
+        let admin_url = bench.admin_url.clone();
         let is_manual = bench.source == BenchSource::Manual;
 
         let mut meta_pills: Vec<gpui::AnyElement> = Vec::new();
@@ -1693,6 +1825,9 @@ impl FrappeStudioDashboard {
                 None => branch.clone(),
             };
             meta_pills.push(mono_pill(label, Color::Default, cx));
+        }
+        if let Some(db_type) = &bench.db_type {
+            meta_pills.push(mono_pill(format!("DB: {db_type}"), Color::Muted, cx));
         }
         if let Some(python_path) = &bench.python_path {
             meta_pills.push(mono_pill(
@@ -1756,6 +1891,15 @@ impl FrappeStudioDashboard {
                                             .size(LabelSize::Large)
                                             .weight(gpui::FontWeight::SEMIBOLD),
                                     )
+                                    .child(pill(
+                                        bench.manager.label(),
+                                        if is_pilot {
+                                            Color::Accent
+                                        } else {
+                                            Color::Muted
+                                        },
+                                        cx,
+                                    ))
                                     .child(
                                         h_flex()
                                             .flex_shrink_0()
@@ -1841,25 +1985,48 @@ impl FrappeStudioDashboard {
                                             });
                                         })),
                                 )
-                                .child(
-                                    Button::new("bench-debug-start", "Debug Mode")
-                                        .style(ButtonStyle::Subtle)
-                                        .start_icon(
-                                            Icon::new(IconName::Debug).size(IconSize::Small),
-                                        )
-                                        .tooltip(Tooltip::text(
-                                            "Start redis, workers, socketio, and watch without web so Debugpy can bind webserver_port",
-                                        ))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.store.update(cx, |store, cx| {
-                                                store.start_bench(
-                                                    bench_for_debug.clone(),
-                                                    BenchRunMode::Debug,
-                                                    cx,
-                                                );
-                                            });
-                                        })),
-                                )
+                                .when(!is_pilot, |bar| {
+                                    bar.child(
+                                        Button::new("bench-debug-start", "Debug Mode")
+                                            .style(ButtonStyle::Subtle)
+                                            .start_icon(
+                                                Icon::new(IconName::Debug).size(IconSize::Small),
+                                            )
+                                            .tooltip(Tooltip::text(
+                                                "Start redis, workers, socketio, and watch without web so Debugpy can bind webserver_port",
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.store.update(cx, |store, cx| {
+                                                    store.start_bench(
+                                                        bench_for_debug.clone(),
+                                                        BenchRunMode::Debug,
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    )
+                                })
+                                .when(needs_pilot_init, |bar| {
+                                    bar.child(
+                                        Button::new("bench-pilot-init", "Initialize")
+                                            .style(ButtonStyle::Subtle)
+                                            .start_icon(
+                                                Icon::new(IconName::Settings).size(IconSize::Small),
+                                            )
+                                            .tooltip(Tooltip::text(
+                                                "Run `pilot -b <name> init` to initialize this Pilot bench",
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_tab = DashboardTab::Activity;
+                                                this.store.update(cx, |store, cx| {
+                                                    store.init_pilot_bench_action(
+                                                        bench_for_init.clone(),
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    )
+                                })
                             })
                             .when(is_running, |bar| {
                                 bar.child(
@@ -1871,6 +2038,21 @@ impl FrappeStudioDashboard {
                                                 store.stop_bench(bench_for_stop.clone(), cx);
                                             });
                                         })),
+                                )
+                            })
+                            .when_some(admin_url, |bar, url| {
+                                bar.child(
+                                    Button::new("bench-pilot-admin", "Admin UI")
+                                        .style(ButtonStyle::Subtle)
+                                        .start_icon(
+                                            Icon::new(IconName::Server).size(IconSize::Small),
+                                        )
+                                        .tooltip(Tooltip::text(format!(
+                                            "Open Pilot Admin UI ({url})"
+                                        )))
+                                        .on_click(move |_, _, cx| {
+                                            cx.open_url(&url);
+                                        }),
                                 )
                             })
                             .child(
@@ -1945,12 +2127,7 @@ impl FrappeStudioDashboard {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_tab = DashboardTab::Activity;
                                 this.store.update(cx, |store, cx| {
-                                    store.run_bench_cli_action(
-                                        bench_for_build.clone(),
-                                        "Build assets",
-                                        vec!["build".into()],
-                                        cx,
-                                    );
+                                    store.build_assets_action(bench_for_build.clone(), cx);
                                 });
                             })),
                     )
@@ -2831,33 +3008,43 @@ impl FrappeStudioDashboard {
                                     .min_w(px(220.))
                                     .gap_0p5()
                                     .child(
-                                        Label::new("Isolate bench ports")
-                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                        Label::new(if bench.manager == BenchManager::Pilot {
+                                            "Pilot Configuration (`bench.toml`)"
+                                        } else {
+                                            "Isolate bench ports"
+                                        })
+                                        .weight(gpui::FontWeight::SEMIBOLD),
                                     )
                                     .child(
                                         div().w_full().min_w_0().child(
-                                            Label::new("Writes timestamped .bak backups of common_site_config.json and Procfile before assigning a free 4-port block.")
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
+                                            Label::new(if bench.manager == BenchManager::Pilot {
+                                                "Pilot manages ports, workers, and services in `bench.toml` (edit `bench.toml` or use Pilot Admin UI)."
+                                            } else {
+                                                "Writes timestamped .bak backups of common_site_config.json and Procfile before assigning a free 4-port block."
+                                            })
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
                                         ),
                                     ),
                             )
-                            .child(
-                                div().flex_shrink_0().child(
-                                    Button::new("config-reassign-ports", "Reassign Ports")
-                                        .style(ButtonStyle::Subtle)
-                                        .disabled(bench.status.is_running())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_tab = DashboardTab::Activity;
-                                            this.store.update(cx, |store, cx| {
-                                                store.reassign_ports_action(
-                                                    bench_for_reassign.clone(),
-                                                    cx,
-                                                );
-                                            });
-                                        })),
-                                ),
-                            ),
+                            .when(bench.manager == BenchManager::Bench, |row| {
+                                row.child(
+                                    div().flex_shrink_0().child(
+                                        Button::new("config-reassign-ports", "Reassign Ports")
+                                            .style(ButtonStyle::Subtle)
+                                            .disabled(bench.status.is_running())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.active_tab = DashboardTab::Activity;
+                                                this.store.update(cx, |store, cx| {
+                                                    store.reassign_ports_action(
+                                                        bench_for_reassign.clone(),
+                                                        cx,
+                                                    );
+                                                });
+                                            })),
+                                    ),
+                                )
+                            }),
                     )
                     .child(
                         div()

@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use crate::bench_runner::{run_bench_command, run_command_streaming};
+use crate::bench_runner::{run_bench_command, run_command_streaming, run_pilot_command};
 use crate::runtime_resolver::which_binary;
-use crate::types::{BenchInfo, CreateAppInput, GetAppInput};
+use crate::types::{BenchInfo, BenchManager, CreateAppInput, GetAppInput};
 
 const CREATE_APP_SCRIPT: &str = include_str!("scripts/create_app.py");
 
@@ -45,6 +45,64 @@ pub fn create_app(
         "App directory already exists: {}",
         app_dir.display()
     );
+
+    if bench.manager == BenchManager::Pilot {
+        let title = if input.app_title.trim().is_empty() {
+            app_name.replace('_', " ")
+        } else {
+            input.app_title.trim().to_string()
+        };
+        let description = if input.app_description.trim().is_empty() {
+            format!("{title} Frappe app")
+        } else {
+            input.app_description.trim().to_string()
+        };
+        let publisher = if input.app_publisher.trim().is_empty() {
+            "Frappe Developer".to_string()
+        } else {
+            input.app_publisher.trim().to_string()
+        };
+        let email = if input.app_email.trim().is_empty() {
+            "dev@localhost".to_string()
+        } else {
+            input.app_email.trim().to_string()
+        };
+        let license = if input.app_license.trim().is_empty() {
+            "mit".to_string()
+        } else {
+            input.app_license.trim().to_ascii_lowercase()
+        };
+        let mut args = vec![
+            "new-app".to_string(),
+            app_name.to_string(),
+            "--title".to_string(),
+            title,
+            "--description".to_string(),
+            description,
+            "--publisher".to_string(),
+            publisher,
+            "--email".to_string(),
+            email,
+            "--license".to_string(),
+            license,
+            "--branch".to_string(),
+            "develop".to_string(),
+        ];
+        if input.create_github_workflow {
+            args.push("--github-workflow".to_string());
+        }
+        run_pilot_command(bench, false, &args, node_bin_dir, &[], on_line)?;
+
+        if let Some(target_site) = input
+            .target_site
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            install_app_on_site(bench, target_site, app_name, node_bin_dir, on_line)?;
+        }
+        return Ok(app_dir);
+    }
 
     let python = bench
         .python_path
@@ -272,7 +330,14 @@ pub fn get_app(
         args.push(branch.to_string());
     }
 
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    match bench.manager {
+        BenchManager::Pilot => {
+            run_pilot_command(bench, false, &args, node_bin_dir, &[], on_line)?;
+        }
+        BenchManager::Bench => {
+            run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+        }
+    }
     Ok(())
 }
 
@@ -283,13 +348,25 @@ pub fn install_app_on_site(
     node_bin_dir: Option<&Path>,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let args = vec![
-        "--site".to_string(),
-        site_name.trim().to_string(),
-        "install-app".to_string(),
-        app_name.trim().to_string(),
-    ];
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    match bench.manager {
+        BenchManager::Pilot => {
+            let args = vec![
+                "install-app".to_string(),
+                site_name.trim().to_string(),
+                app_name.trim().to_string(),
+            ];
+            run_pilot_command(bench, false, &args, node_bin_dir, &[], on_line)?;
+        }
+        BenchManager::Bench => {
+            let args = vec![
+                "--site".to_string(),
+                site_name.trim().to_string(),
+                "install-app".to_string(),
+                app_name.trim().to_string(),
+            ];
+            run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+        }
+    }
     Ok(())
 }
 
@@ -304,14 +381,27 @@ pub fn uninstall_app_from_site(
         app_name.trim() != "frappe",
         "`frappe` cannot be uninstalled from a site."
     );
-    let args = vec![
-        "--site".to_string(),
-        site_name.trim().to_string(),
-        "uninstall-app".to_string(),
-        app_name.trim().to_string(),
-        "--yes".to_string(),
-    ];
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    match bench.manager {
+        BenchManager::Pilot => {
+            let args = vec![
+                "uninstall-app".to_string(),
+                site_name.trim().to_string(),
+                app_name.trim().to_string(),
+                "--keep-on-bench".to_string(),
+            ];
+            run_pilot_command(bench, false, &args, node_bin_dir, &[], on_line)?;
+        }
+        BenchManager::Bench => {
+            let args = vec![
+                "--site".to_string(),
+                site_name.trim().to_string(),
+                "uninstall-app".to_string(),
+                app_name.trim().to_string(),
+                "--yes".to_string(),
+            ];
+            run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+        }
+    }
     Ok(())
 }
 
@@ -329,12 +419,20 @@ pub fn remove_app(
         installed_on_sites.join(", ")
     );
 
-    let args = vec![
-        "remove-app".to_string(),
-        app_name.trim().to_string(),
-        "--force".to_string(),
-    ];
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    match bench.manager {
+        BenchManager::Pilot => {
+            let args = vec!["remove-app".to_string(), app_name.trim().to_string()];
+            run_pilot_command(bench, true, &args, node_bin_dir, &[], on_line)?;
+        }
+        BenchManager::Bench => {
+            let args = vec![
+                "remove-app".to_string(),
+                app_name.trim().to_string(),
+                "--force".to_string(),
+            ];
+            run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+        }
+    }
     Ok(())
 }
 
@@ -373,6 +471,7 @@ mod tests {
             name: "demo".into(),
             path: PathBuf::from("/tmp/demo"),
             realpath: PathBuf::from("/tmp/demo"),
+            manager: BenchManager::Bench,
             source: crate::types::BenchSource::ScanRoot,
             status: crate::types::BenchStatus::Stopped,
             diagnostic: None,
@@ -382,6 +481,8 @@ mod tests {
             node_path: None,
             node_version_override: None,
             ports: None,
+            admin_url: None,
+            db_type: None,
             dns_multitenant: true,
             is_slow_wsl_mount: false,
             apps: Vec::new(),

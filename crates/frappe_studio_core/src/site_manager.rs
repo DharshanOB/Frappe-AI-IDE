@@ -4,11 +4,11 @@ use std::process::Command;
 
 use anyhow::{Result, bail, ensure};
 
-use crate::bench_runner::run_bench_command;
+use crate::bench_runner::{run_bench_command, run_frappe_cli_command, run_pilot_command};
 use crate::health_checker::detect_host_environment;
 use crate::types::{
-    BackupSiteInput, BenchInfo, CreateSiteInput, DbAuthCredentials, DropSiteInput, HostEnvironment,
-    MariadbAuthMode, PortBlock, RestoreSiteInput,
+    BackupSiteInput, BenchInfo, BenchManager, CreateSiteInput, DbAuthCredentials, DropSiteInput,
+    HostEnvironment, MariadbAuthMode, PortBlock, RestoreSiteInput,
 };
 
 pub fn validate_site_name(site_name: &str) -> Result<()> {
@@ -86,6 +86,40 @@ fn append_db_auth_args(args: &mut Vec<String>, db_auth: &DbAuthCredentials) -> R
     Ok(())
 }
 
+pub fn build_pilot_new_site_args(input: &CreateSiteInput) -> Result<Vec<String>> {
+    validate_site_name(&input.site_name)?;
+    ensure!(
+        !input.admin_password.is_empty(),
+        "Admin password cannot be empty."
+    );
+
+    let mut args = vec![
+        "new-site".to_string(),
+        input.site_name.trim().to_string(),
+        "--admin-password".to_string(),
+        input.admin_password.clone(),
+    ];
+
+    let apps: Vec<String> = input
+        .install_apps
+        .iter()
+        .map(|app| app.trim())
+        .filter(|app| !app.is_empty())
+        .map(str::to_string)
+        .collect();
+    if !apps.is_empty() {
+        args.push("--apps".to_string());
+        if !apps.iter().any(|app| app == "frappe") {
+            args.push("frappe".to_string());
+        }
+        args.extend(apps);
+    }
+
+    args.push("--set-config".to_string());
+    args.push("developer_mode=1".to_string());
+    Ok(args)
+}
+
 pub fn create_site(
     bench: &BenchInfo,
     input: &CreateSiteInput,
@@ -93,6 +127,13 @@ pub fn create_site(
     node_bin_dir: Option<&Path>,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
+    if bench.manager == BenchManager::Pilot {
+        let args = build_pilot_new_site_args(input)?;
+        let secrets: Vec<&str> = vec![input.admin_password.as_str()];
+        run_pilot_command(bench, false, &args, node_bin_dir, &secrets, on_line)?;
+        return Ok(());
+    }
+
     let args = build_new_site_args(input, db_auth)?;
     let mut secrets: Vec<&str> = vec![input.admin_password.as_str()];
     if let Some(root_password) = db_auth.root_password.as_deref() {
@@ -158,7 +199,7 @@ pub fn migrate_site(
         site_name.trim().to_string(),
         "migrate".to_string(),
     ];
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    run_frappe_cli_command(bench, &args, node_bin_dir, &[], on_line)?;
     Ok(())
 }
 
@@ -174,7 +215,7 @@ pub fn clear_site_cache(
         site_name.trim().to_string(),
         "clear-cache".to_string(),
     ];
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    run_frappe_cli_command(bench, &args, node_bin_dir, &[], on_line)?;
     Ok(())
 }
 
@@ -193,7 +234,7 @@ pub fn backup_site(
     if input.with_files {
         args.push("--with-files".to_string());
     }
-    run_bench_command(&bench.path, &args, node_bin_dir, &[], on_line)?;
+    run_frappe_cli_command(bench, &args, node_bin_dir, &[], on_line)?;
     Ok(())
 }
 
@@ -224,14 +265,34 @@ pub fn restore_site(
         args.push(normalized.to_string_lossy().into_owned());
     }
 
-    append_db_auth_args(&mut args, db_auth)?;
-
     let mut secrets: Vec<&str> = Vec::new();
-    if let Some(root_password) = db_auth.root_password.as_deref() {
+    if bench.manager == BenchManager::Bench {
+        append_db_auth_args(&mut args, db_auth)?;
+        if let Some(root_password) = db_auth.root_password.as_deref() {
+            secrets.push(root_password);
+        }
+    } else if bench.db_type.as_deref().unwrap_or("mariadb") == "mariadb"
+        && db_auth.mode == MariadbAuthMode::Password
+        && let Some(root_password) = db_auth
+            .root_password
+            .as_deref()
+            .filter(|value| !value.is_empty())
+    {
+        args.push("--mariadb-root-password".to_string());
+        args.push(root_password.to_string());
         secrets.push(root_password);
+        if let Some(username) = db_auth
+            .root_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            args.push("--mariadb-root-username".to_string());
+            args.push(username.to_string());
+        }
     }
 
-    run_bench_command(&bench.path, &args, node_bin_dir, &secrets, on_line)?;
+    run_frappe_cli_command(bench, &args, node_bin_dir, &secrets, on_line)?;
     Ok(())
 }
 
@@ -243,6 +304,19 @@ pub fn drop_site(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
     validate_site_name(&input.site_name)?;
+    if bench.manager == BenchManager::Pilot {
+        let mut args = vec![
+            "drop-site".to_string(),
+            input.site_name.trim().to_string(),
+            "--force".to_string(),
+        ];
+        if !input.backup_before_drop {
+            args.push("--no-backup".to_string());
+        }
+        run_pilot_command(bench, true, &args, node_bin_dir, &[], on_line)?;
+        return Ok(());
+    }
+
     if input.backup_before_drop {
         backup_site(
             bench,
@@ -334,6 +408,22 @@ mod tests {
         let socket_args = build_new_site_args(&input, &socket_auth)?;
         assert!(socket_args.iter().any(|arg| arg == "--mariadb-user-host-login-scope=%"));
         assert!(!socket_args.iter().any(|arg| arg == "--mariadb-root-password"));
+
+        let pilot_args = build_pilot_new_site_args(&input)?;
+        assert_eq!(
+            pilot_args,
+            [
+                "new-site",
+                "demo.localhost",
+                "--admin-password",
+                "admin-secret",
+                "--apps",
+                "frappe",
+                "erpnext",
+                "--set-config",
+                "developer_mode=1",
+            ]
+        );
         Ok(())
     }
 

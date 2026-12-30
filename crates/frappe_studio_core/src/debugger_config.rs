@@ -132,13 +132,14 @@ pub fn build_context_server_entry(mcp_binary_path: &Path) -> Map<String, Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{BenchSource, BenchStatus, PortBlock};
+    use crate::types::{BenchManager, BenchSource, BenchStatus, PortBlock};
 
     fn sample_bench(root: &Path) -> BenchInfo {
         BenchInfo {
             name: "erp-dev".into(),
             path: root.to_path_buf(),
             realpath: root.to_path_buf(),
+            manager: BenchManager::Bench,
             source: BenchSource::Workspace,
             status: BenchStatus::Stopped,
             diagnostic: None,
@@ -153,6 +154,8 @@ mod tests {
                 redis_queue_port: 11002,
                 redis_cache_port: 13002,
             }),
+            admin_url: None,
+            db_type: None,
             dns_multitenant: true,
             is_slow_wsl_mount: false,
             apps: Vec::new(),

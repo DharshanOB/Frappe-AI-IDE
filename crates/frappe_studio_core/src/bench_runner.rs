@@ -5,13 +5,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+use std::time::Duration;
+
 use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::bench_discovery::{inspect_bench, parse_procfile};
+use crate::pilot::{locate_pilot, pilot_command_target, read_pilot_bench_pid};
 use crate::port_allocator::{allocate_free_port_block, apply_port_block_to_bench, default_is_port_free};
+use crate::process_registry::{is_process_alive, stop_process_group};
 use crate::runtime_resolver::{resolve_new_bench_runtime, which_binary};
 use crate::secret_scrubber::scrub_secrets;
-use crate::types::{BenchInfo, BenchRunMode, BenchSource, CreateBenchInput, SiteAppsResult};
+use crate::types::{
+    BenchInfo, BenchManager, BenchRunMode, BenchSource, CreateBenchInput, SiteAppsResult,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutput {
@@ -30,6 +36,7 @@ pub fn bench_command_env(node_bin_dir: Option<&Path>) -> Vec<(String, OsString)>
     }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for extra in [
+            home.join("pilot/bin"),
             home.join(".local/bin"),
             home.join(".cargo/bin"),
             home.join(".local/share/fnm"),
@@ -185,6 +192,131 @@ pub fn run_bench_command(
     Ok(output)
 }
 
+pub fn run_pilot_command(
+    bench: &BenchInfo,
+    assume_yes: bool,
+    args: &[String],
+    node_bin_dir: Option<&Path>,
+    secrets: &[&str],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<CommandOutput> {
+    let (program, mut full_args, cwd) = pilot_command_target(bench, assume_yes);
+    full_args.extend(args.iter().cloned());
+
+    let output = run_command_streaming(
+        &program,
+        &full_args,
+        &cwd,
+        node_bin_dir,
+        secrets,
+        None,
+        on_line,
+    )?;
+    if output.exit_code != 0 {
+        let tail = if !output.stderr.trim().is_empty() {
+            output.stderr.trim().to_string()
+        } else {
+            output.stdout.trim().to_string()
+        };
+        let scrubbed_args = scrub_secrets(&full_args.join(" "), secrets);
+        bail!(
+            "`pilot {scrubbed_args}` exited with status {}: {tail}",
+            output.exit_code
+        );
+    }
+    Ok(output)
+}
+
+pub fn run_frappe_cli_command(
+    bench: &BenchInfo,
+    args: &[String],
+    node_bin_dir: Option<&Path>,
+    secrets: &[&str],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<CommandOutput> {
+    match bench.manager {
+        BenchManager::Pilot => {
+            let mut pilot_args = Vec::with_capacity(args.len() + 1);
+            pilot_args.push("frappe".to_string());
+            pilot_args.extend(args.iter().cloned());
+            run_pilot_command(bench, false, &pilot_args, node_bin_dir, secrets, on_line)
+        }
+        BenchManager::Bench => {
+            run_bench_command(&bench.path, args, node_bin_dir, secrets, on_line)
+        }
+    }
+}
+
+pub fn build_bench_assets(
+    bench: &BenchInfo,
+    node_bin_dir: Option<&Path>,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    match bench.manager {
+        BenchManager::Pilot => {
+            run_pilot_command(
+                bench,
+                false,
+                &["build".to_string()],
+                node_bin_dir,
+                &[],
+                on_line,
+            )?;
+        }
+        BenchManager::Bench => {
+            run_bench_command(
+                &bench.path,
+                &["build".to_string()],
+                node_bin_dir,
+                &[],
+                on_line,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn init_pilot_bench(
+    bench: &BenchInfo,
+    skip_frontend: bool,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    ensure!(
+        bench.manager == BenchManager::Pilot,
+        "Only Frappe Pilot benches support `pilot init`."
+    );
+    let mut args = vec!["init".to_string()];
+    if skip_frontend {
+        args.push("--skip-frontend".to_string());
+    }
+    run_pilot_command(bench, false, &args, None, &[], on_line)?;
+    Ok(())
+}
+
+pub fn site_console_command(bench: &BenchInfo, site_name: &str) -> (String, Vec<String>, PathBuf) {
+    match bench.manager {
+        BenchManager::Pilot => {
+            let (program, mut args, cwd) = pilot_command_target(bench, false);
+            args.extend([
+                "frappe".to_string(),
+                "--site".to_string(),
+                site_name.to_string(),
+                "console".to_string(),
+            ]);
+            (program, args, cwd)
+        }
+        BenchManager::Bench => (
+            "bench".to_string(),
+            vec![
+                "--site".to_string(),
+                site_name.to_string(),
+                "console".to_string(),
+            ],
+            bench.path.clone(),
+        ),
+    }
+}
+
 pub fn non_web_procfile_processes(procfile_processes: &[String]) -> Vec<String> {
     procfile_processes
         .iter()
@@ -194,6 +326,21 @@ pub fn non_web_procfile_processes(procfile_processes: &[String]) -> Vec<String> 
 }
 
 pub fn start_bench_command(bench: &BenchInfo, mode: BenchRunMode) -> Result<(String, Vec<String>)> {
+    if bench.manager == BenchManager::Pilot {
+        return match mode {
+            BenchRunMode::Normal => {
+                let (program, mut args, _) = pilot_command_target(bench, false);
+                args.push("start".to_string());
+                Ok((program, args))
+            }
+            BenchRunMode::Debug => {
+                bail!(
+                    "Honcho Debug Mode is only for legacy `bench` Procfiles. Start Pilot benches normally or open Pilot Admin UI."
+                )
+            }
+        };
+    }
+
     match mode {
         BenchRunMode::Normal => Ok(("bench".to_string(), vec!["start".to_string()])),
         BenchRunMode::Debug => {
@@ -222,6 +369,34 @@ pub fn start_bench_command(bench: &BenchInfo, mode: BenchRunMode) -> Result<(Str
     }
 }
 
+pub fn stop_bench_process(
+    bench: &BenchInfo,
+    pgid: Option<u32>,
+    grace_timeout: Duration,
+) -> Result<()> {
+    if bench.manager == BenchManager::Pilot {
+        // Without a live pid file, `pilot stop` may kill whatever listens on the bench's ports.
+        if let Some(pid) = read_pilot_bench_pid(&bench.realpath).filter(|pid| is_process_alive(*pid))
+        {
+            let mut noop = |_: &str| {};
+            if run_pilot_command(bench, false, &["stop".to_string()], None, &[], &mut noop).is_ok()
+            {
+                return Ok(());
+            }
+            return stop_process_group(pid, grace_timeout);
+        }
+        if let Some(group_id) = pgid {
+            return stop_process_group(group_id, grace_timeout);
+        }
+        bail!("Pilot bench `{}` is not running.", bench.name);
+    }
+
+    let Some(group_id) = pgid else {
+        bail!("Bench `{}` is not running.", bench.name);
+    };
+    stop_process_group(group_id, grace_timeout)
+}
+
 pub fn spawn_bench_process(
     bench: &BenchInfo,
     mode: BenchRunMode,
@@ -229,6 +404,11 @@ pub fn spawn_bench_process(
     log_file_path: &Path,
 ) -> Result<u32> {
     let (program, args) = start_bench_command(bench, mode)?;
+    let cwd = if bench.manager == BenchManager::Pilot {
+        pilot_command_target(bench, false).2
+    } else {
+        bench.path.clone()
+    };
     if let Some(parent) = log_file_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -249,7 +429,7 @@ pub fn spawn_bench_process(
     let mut command = Command::new(&resolved_program);
     command
         .args(&args)
-        .current_dir(&bench.path)
+        .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
@@ -262,7 +442,7 @@ pub fn spawn_bench_process(
     {
         use std::os::unix::process::CommandExt as _;
         // Place the bench runner in its own process group so Stop can terminate
-        // honcho and every child worker cleanly via kill(-pgid, SIGTERM).
+        // honcho/pilot and every child worker cleanly via kill(-pgid, SIGTERM).
         command.process_group(0);
     }
 
@@ -270,7 +450,7 @@ pub fn spawn_bench_process(
         format!(
             "spawning `{}` in {}",
             resolved_program.display(),
-            bench.path.display()
+            cwd.display()
         )
     })?;
 
@@ -280,6 +460,10 @@ pub fn spawn_bench_process(
 pub fn validate_bench_name(name: &str) -> Result<()> {
     let trimmed = name.trim();
     ensure!(!trimmed.is_empty(), "Bench name cannot be empty.");
+    ensure!(
+        trimmed != "all",
+        "`all` is reserved by Frappe Pilot and cannot be used as a bench name."
+    );
     ensure!(
         !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains(".."),
         "Bench name must be a simple folder name without path separators."
@@ -299,6 +483,10 @@ pub fn create_bench(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<BenchInfo> {
     validate_bench_name(&input.name)?;
+    if input.manager == BenchManager::Pilot {
+        return create_pilot_bench(input, on_line);
+    }
+
     fs::create_dir_all(&input.parent_dir)?;
     let bench_path = input.parent_dir.join(input.name.trim());
     ensure!(
@@ -362,26 +550,135 @@ pub fn create_bench(
         .context("bench init completed, but the new bench directory could not be inspected")
 }
 
+fn create_pilot_bench(
+    input: &CreateBenchInput,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<BenchInfo> {
+    let install = locate_pilot().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Frappe Pilot (`pilot`) is not installed. Install it with `curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | bash`."
+        )
+    })?;
+    let program = install.executable.to_string_lossy().into_owned();
+    let benches_dir = install
+        .benches_dir
+        .clone()
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join("pilot/benches"))
+        })
+        .context("Could not determine Pilot benches directory.")?;
+    fs::create_dir_all(&benches_dir)?;
+
+    let name = input.name.trim();
+    let bench_path = benches_dir.join(name);
+    ensure!(
+        !bench_path.exists(),
+        "Pilot bench already exists: {}",
+        bench_path.display()
+    );
+
+    let mut new_args = vec!["new".to_string(), name.to_string()];
+    let branch = input.branch.trim();
+    if !branch.is_empty() {
+        new_args.push("--frappe-branch".to_string());
+        new_args.push(branch.to_string());
+    }
+    if let Some(database) = input
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        new_args.push("--database".to_string());
+        new_args.push(database.to_string());
+    }
+
+    on_line(&format!("Running `pilot {}`...", new_args.join(" ")));
+    let new_output = run_command_streaming(
+        &program,
+        &new_args,
+        &benches_dir,
+        None,
+        &[],
+        None,
+        on_line,
+    )?;
+    if new_output.exit_code != 0 {
+        let tail = if !new_output.stderr.trim().is_empty() {
+            new_output.stderr.trim()
+        } else {
+            new_output.stdout.trim()
+        };
+        bail!(
+            "`pilot {}` exited with status {}: {tail}",
+            new_args.join(" "),
+            new_output.exit_code
+        );
+    }
+
+    let mut init_args = vec!["-b".to_string(), name.to_string(), "init".to_string()];
+    if input.skip_assets {
+        init_args.push("--skip-frontend".to_string());
+    }
+    on_line(&format!("Running `pilot {}`...", init_args.join(" ")));
+    let init_output = run_command_streaming(
+        &program,
+        &init_args,
+        &benches_dir,
+        None,
+        &[],
+        None,
+        on_line,
+    )?;
+    if init_output.exit_code != 0 {
+        let tail = if !init_output.stderr.trim().is_empty() {
+            init_output.stderr.trim()
+        } else {
+            init_output.stdout.trim()
+        };
+        bail!(
+            "`pilot {}` exited with status {}: {tail}",
+            init_args.join(" "),
+            init_output.exit_code
+        );
+    }
+
+    inspect_bench(&bench_path, BenchSource::Pilot)
+        .context("pilot init completed, but the new Pilot bench directory could not be inspected")
+}
+
 pub fn list_site_apps(
     bench: &BenchInfo,
     site_name: &str,
     node_bin_dir: Option<&Path>,
 ) -> Result<SiteAppsResult> {
-    let args = vec![
-        "--site".to_string(),
-        site_name.to_string(),
-        "list-apps".to_string(),
-    ];
     let mut noop = |_: &str| {};
-    let output = run_command_streaming(
-        "bench",
-        &args,
-        &bench.path,
-        node_bin_dir,
-        &[],
-        None,
-        &mut noop,
-    )?;
+    let output = match bench.manager {
+        BenchManager::Pilot => {
+            let (program, mut args, cwd) = pilot_command_target(bench, false);
+            args.push("list-site-apps".to_string());
+            args.push(site_name.to_string());
+            run_command_streaming(&program, &args, &cwd, node_bin_dir, &[], None, &mut noop)?
+        }
+        BenchManager::Bench => {
+            let args = vec![
+                "--site".to_string(),
+                site_name.to_string(),
+                "list-apps".to_string(),
+            ];
+            run_command_streaming(
+                "bench",
+                &args,
+                &bench.path,
+                node_bin_dir,
+                &[],
+                None,
+                &mut noop,
+            )?
+        }
+    };
 
     if output.exit_code != 0 {
         let combined = format!("{}\n{}", output.stderr, output.stdout);
@@ -435,6 +732,7 @@ mod tests {
             name: "demo".into(),
             path: PathBuf::from("/tmp/demo"),
             realpath: PathBuf::from("/tmp/demo"),
+            manager: BenchManager::Bench,
             source: BenchSource::ScanRoot,
             status: crate::types::BenchStatus::Stopped,
             diagnostic: None,
@@ -444,6 +742,8 @@ mod tests {
             node_path: None,
             node_version_override: None,
             ports: None,
+            admin_url: None,
+            db_type: None,
             dns_multitenant: true,
             is_slow_wsl_mount: false,
             apps: Vec::new(),

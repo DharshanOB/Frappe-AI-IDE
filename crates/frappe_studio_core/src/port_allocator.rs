@@ -206,13 +206,14 @@ fn labeled_ports(block: PortBlock) -> [(&'static str, u16); 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{BenchSource, BenchStatus};
+    use crate::types::{BenchManager, BenchSource, BenchStatus};
 
     fn fake_bench(name: &str, ports: PortBlock) -> BenchInfo {
         BenchInfo {
             name: name.into(),
             path: PathBuf::from(format!("/benches/{name}")),
             realpath: PathBuf::from(format!("/benches/{name}")),
+            manager: BenchManager::Bench,
             source: BenchSource::ScanRoot,
             status: BenchStatus::Stopped,
             diagnostic: None,
@@ -222,6 +223,8 @@ mod tests {
             node_path: None,
             node_version_override: None,
             ports: Some(ports),
+            admin_url: None,
+            db_type: None,
             dns_multitenant: true,
             is_slow_wsl_mount: false,
             apps: Vec::new(),

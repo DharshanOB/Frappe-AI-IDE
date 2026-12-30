@@ -126,7 +126,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "frappe_studio_health",
-            "description": "Check local Frappe development prerequisites (bench, redis-server, MariaDB, uv, fnm, python3, node, git) and host OS/WSL2 environment.",
+            "description": "Check local Frappe development prerequisites (pilot, bench fallback, redis-server, MariaDB, uv, fnm, python3, node, git) and host OS/WSL2 environment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -134,7 +134,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "frappe_studio_get_site_apps",
-            "description": "List apps currently installed on a Frappe site using `bench --site <site> list-apps`.",
+            "description": "List apps currently installed on a Frappe site using `pilot -b <bench> list-site-apps <site>` (Pilot) or `bench --site <site> list-apps` (legacy bench).",
             "inputSchema": {
                 "type": "object",
                 "required": ["bench_path", "site_name"],
@@ -237,6 +237,7 @@ fn tool_list_benches(arguments: &Value, config: &McpServerConfig) -> Result<Valu
         workspace_folders,
         scan_roots,
         manual_benches,
+        pilot_benches_dir: None,
         home_dir: None,
     });
 

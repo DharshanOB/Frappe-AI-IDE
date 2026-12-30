@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use frappe_studio_core::{
-    AppInfo, BenchInfo, BenchRunMode, BenchStatus, HealthItem, HealthItemStatus, SiteAppsStatus,
-    SiteInfo, site_manager::site_browser_url,
+    AppInfo, BenchInfo, BenchManager, BenchRunMode, BenchStatus, HealthItem, HealthItemStatus,
+    SiteAppsStatus, SiteInfo, site_manager::site_browser_url,
 };
 use gpui::{
     Action, App, AsyncWindowContext, ClipboardItem, Context, Entity, EntityId, EventEmitter,
@@ -333,8 +333,9 @@ impl FrappeStudioPanel {
         let bench_for_stop = bench.realpath.clone();
         let bench_for_logs = bench.clone();
         let is_running = bench.status.is_running();
+        let is_pilot = bench.manager == BenchManager::Pilot;
 
-        let mut summary_parts = Vec::new();
+        let mut summary_parts = vec![bench.manager.label().to_string()];
         if bench.status != BenchStatus::Stopped {
             summary_parts.push(bench.status.label().to_ascii_lowercase());
         }
@@ -479,23 +480,30 @@ impl FrappeStudioPanel {
                                         });
                                     })),
                                 )
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!("panel-debug-{}", bench.name)),
-                                        IconName::Debug,
+                                .when(!is_pilot, |row| {
+                                    row.child(
+                                        IconButton::new(
+                                            SharedString::from(format!(
+                                                "panel-debug-{}",
+                                                bench.name
+                                            )),
+                                            IconName::Debug,
+                                        )
+                                        .icon_size(IconSize::XSmall)
+                                        .tooltip(Tooltip::text(
+                                            "Start in Debug Mode (without web)",
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |store, cx| {
+                                                store.start_bench(
+                                                    bench_for_debug.clone(),
+                                                    BenchRunMode::Debug,
+                                                    cx,
+                                                );
+                                            });
+                                        })),
                                     )
-                                    .icon_size(IconSize::XSmall)
-                                    .tooltip(Tooltip::text("Start in Debug Mode (without web)"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.store.update(cx, |store, cx| {
-                                            store.start_bench(
-                                                bench_for_debug.clone(),
-                                                BenchRunMode::Debug,
-                                                cx,
-                                            );
-                                        });
-                                    })),
-                                )
+                                })
                             })
                             .when(is_running, |row| {
                                 row.child(
