@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -15,7 +15,8 @@ use frappe_studio_core::{
     bench_discovery::{DiscoverBenchesOptions, discover_benches},
     bench_runner::{
         build_bench_assets, create_bench, init_pilot_bench, list_site_apps, run_bench_command,
-        run_frappe_cli_command, site_console_command, spawn_bench_process, stop_bench_process,
+        run_frappe_cli_command, run_pilot_command, site_console_command, spawn_bench_process,
+        stop_bench_process,
     },
     debugger_config::generate_zed_debug_config,
     health_checker::check_health,
@@ -32,11 +33,12 @@ use frappe_studio_core::{
     },
 };
 use fs::Fs;
+use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
-use project::Project;
+use project::{Project, project_settings::ProjectSettings};
 use settings::{
     ContextServerCommand, ContextServerSettingsContent, DockSide, FrappeStudioMariadbAuthMode,
-    RegisterSetting, Settings,
+    RegisterSetting, Settings, SettingsStore,
 };
 use task::{SpawnInTerminal, TaskId};
 use util::ResultExt as _;
@@ -46,6 +48,7 @@ pub const DB_CREDENTIALS_URL: &str = "https://frappe-studio.local/mariadb-root";
 const MAX_ACTIVITY_ENTRIES: usize = 50;
 const MAX_LINES_PER_OPERATION: usize = 250;
 const STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(5);
+const NOTICE_AUTO_DISMISS: Duration = Duration::from_millis(4500);
 
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
 pub struct FrappeStudioSettings {
@@ -140,6 +143,7 @@ pub struct StudioStore {
     refresh_task: Task<()>,
     health_task: Task<()>,
     operation_task: Task<()>,
+    notice_clear_task: Task<()>,
 }
 
 impl StudioStore {
@@ -167,6 +171,7 @@ impl StudioStore {
             refresh_task: Task::ready(()),
             health_task: Task::ready(()),
             operation_task: Task::ready(()),
+            notice_clear_task: Task::ready(()),
         }
     }
 
@@ -215,8 +220,27 @@ impl StudioStore {
         self.ensure_site_apps_loaded(&bench_path, cx);
     }
 
+    pub fn is_mcp_server_registered(&self, cx: &App) -> bool {
+        cx.try_global::<SettingsStore>()
+            .and_then(|store| store.try_get::<ProjectSettings>(None))
+            .is_some_and(|settings| settings.context_servers.contains_key("frappe-studio"))
+    }
+
+    pub fn has_running_operation(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|entry| entry.status == ActivityStatus::Running)
+    }
+
+    pub fn last_operation_failed(&self) -> bool {
+        self.operations
+            .first()
+            .is_some_and(|entry| entry.status == ActivityStatus::Failed)
+    }
+
     pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
+        self.notice_clear_task = Task::ready(());
         cx.notify();
     }
 
@@ -231,7 +255,109 @@ impl StudioStore {
         level: NoticeLevel,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some((message.into(), level));
+        let message: SharedString = message.into();
+        self.notice = Some((message.clone(), level));
+        cx.notify();
+
+        if matches!(level, NoticeLevel::Info | NoticeLevel::Success) {
+            self.notice_clear_task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NOTICE_AUTO_DISMISS).await;
+                this.update(cx, |this, cx| {
+                    if let Some((current, current_level)) = &this.notice
+                        && current == &message
+                        && *current_level == level
+                    {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                })
+                .log_err();
+            });
+        } else {
+            self.notice_clear_task = Task::ready(());
+        }
+    }
+
+    fn guard_not_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_busy {
+            let current = self.busy_label.as_deref().unwrap_or("current operation");
+            self.set_notice(
+                format!("Wait for `{current}` to finish before starting another operation."),
+                NoticeLevel::Warning,
+                cx,
+            );
+            return false;
+        }
+        true
+    }
+
+    fn append_operation_lines(
+        &mut self,
+        operation_id: &str,
+        new_lines: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if new_lines.is_empty() {
+            return;
+        }
+        if let Some(entry) = self
+            .operations
+            .iter_mut()
+            .find(|item| item.id == operation_id)
+        {
+            entry.output_lines.extend(new_lines);
+            if entry.output_lines.len() > MAX_LINES_PER_OPERATION {
+                let overflow = entry.output_lines.len() - MAX_LINES_PER_OPERATION;
+                entry.output_lines.drain(0..overflow);
+            }
+            entry.updated_at = Utc::now().format("%H:%M:%S").to_string();
+            cx.notify();
+        }
+    }
+
+    fn spawn_log_forwarder(
+        &self,
+        operation_id: String,
+        mut receiver: mpsc::UnboundedReceiver<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(first_line) = receiver.next().await {
+                let mut batch = vec![first_line];
+                while let Ok(Some(next_line)) = receiver.try_next() {
+                    batch.push(next_line);
+                    if batch.len() >= 32 {
+                        break;
+                    }
+                }
+                let alive = this
+                    .update(cx, |this, cx| {
+                        this.append_operation_lines(&operation_id, batch, cx);
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn finish_operation_preserving_lines(
+        &mut self,
+        operation_id: &str,
+        status: ActivityStatus,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self
+            .operations
+            .iter_mut()
+            .find(|item| item.id == operation_id)
+        {
+            entry.status = status;
+            entry.updated_at = Utc::now().format("%H:%M:%S").to_string();
+            entry.message = message;
+        }
         cx.notify();
     }
 
@@ -559,6 +685,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         if bench.status.is_running() {
             self.set_notice(
                 format!("Bench `{}` is already running.", bench.name),
@@ -641,6 +770,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         if !bench.status.is_running() && bench.pgid.is_none() {
             self.set_notice("Bench is not running.", NoticeLevel::Info, cx);
             return;
@@ -776,14 +908,17 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let label = "Build assets".to_string();
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
         self.begin_busy(label.clone(), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -792,29 +927,22 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     build_bench_assets(&bench, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = format!("{label} completed.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -822,11 +950,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("{label} failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -841,42 +968,38 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let bench_name = bench.name.clone();
         let label = format!("Initialize Pilot bench {bench_name}");
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(label.clone(), Some(bench_name.clone()), cx);
         self.begin_busy(label.clone(), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     init_pilot_bench(&bench, false, &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = format!("Initialized Pilot bench `{bench_name}`.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -884,11 +1007,108 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Pilot init failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Error, cx);
+                    }
+                }
+            })
+            .log_err();
+        });
+    }
+
+    pub fn enable_developer_mode_action(
+        &mut self,
+        bench_path: PathBuf,
+        site_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bench) = self.find_bench(&bench_path).cloned() else {
+            return;
+        };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
+        let label = format!("Enable developer_mode on {site_name}");
+        let data_dir = self.data_dir.clone();
+        let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
+        self.begin_busy(label.clone(), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
+
+        self.operation_task = cx.spawn(async move |this, cx| {
+            let result: Result<()> = cx
+                .background_spawn(async move {
+                    let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
+                    let node = resolve_existing_bench_node(
+                        bench.node_version_override.as_deref(),
+                        bench.node_path.as_deref(),
+                    );
+                    let mut sink = |line: &str| {
+                        line_tx.unbounded_send(line.to_string()).log_err();
+                    };
+                    match bench.manager {
+                        BenchManager::Pilot => {
+                            let args = vec![
+                                "set-site-config".to_string(),
+                                site_name.clone(),
+                                "developer_mode=1".to_string(),
+                            ];
+                            run_pilot_command(
+                                &bench,
+                                false,
+                                &args,
+                                node.node_bin_dir.as_deref(),
+                                &[],
+                                &mut sink,
+                            )?;
+                        }
+                        BenchManager::Bench => {
+                            let args = vec![
+                                "--site".to_string(),
+                                site_name.clone(),
+                                "set-config".to_string(),
+                                "developer_mode".to_string(),
+                                "1".to_string(),
+                            ];
+                            run_bench_command(
+                                &bench.path,
+                                &args,
+                                node.node_bin_dir.as_deref(),
+                                &[],
+                                &mut sink,
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+            forwarder.await;
+
+            this.update(cx, |this, cx| {
+                this.end_busy(cx);
+                match result {
+                    Ok(()) => {
+                        let msg = format!("{label} completed.");
+                        this.finish_operation_preserving_lines(
+                            &op_id,
+                            ActivityStatus::Succeeded,
+                            Some(msg.clone()),
+                            cx,
+                        );
+                        this.set_notice(msg, NoticeLevel::Success, cx);
+                        this.refresh_benches(cx);
+                    }
+                    Err(error) => {
+                        let msg = format!("{label} failed: {error}");
+                        this.finish_operation_preserving_lines(
+                            &op_id,
+                            ActivityStatus::Failed,
+                            Some(msg.clone()),
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -909,14 +1129,17 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let label = label.into();
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
         self.begin_busy(label.clone(), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -925,30 +1148,23 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     run_frappe_cli_command(&bench, &args, node.node_bin_dir.as_deref(), &[], &mut sink)?;
                     Ok(())
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = format!("{label} completed.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -956,11 +1172,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("{label} failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -972,30 +1187,27 @@ impl StudioStore {
     }
 
     pub fn create_new_bench(&mut self, input: CreateBenchInput, cx: &mut Context<Self>) {
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let existing = self.benches.clone();
         let fs = self.fs.clone();
         let bench_name = input.name.clone();
         let op_id = self.start_operation("Create bench", Some(bench_name.clone()), cx);
         self.begin_busy(format!("Creating bench {bench_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result = cx
                 .background_spawn(async move {
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     create_bench(&input, &existing, &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
@@ -1017,11 +1229,10 @@ impl StudioStore {
                             created.manager.label(),
                             created.name
                         );
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1029,11 +1240,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Failed to create bench: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1159,6 +1369,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
         let provider = cx
@@ -1171,6 +1384,8 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Creating site {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let db_auth = resolve_db_auth_for_bench(
@@ -1181,8 +1396,6 @@ impl StudioStore {
                 cx,
             )
             .await;
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
 
             let result: Result<()> = match db_auth {
                 Ok(auth) => {
@@ -1193,21 +1406,18 @@ impl StudioStore {
                             bench.node_path.as_deref(),
                         );
                         let mut sink = |line: &str| {
-                            if let Ok(mut buffer) = captured_bg.lock() {
-                                buffer.push(line.to_string());
-                            }
+                            line_tx.unbounded_send(line.to_string()).log_err();
                         };
                         create_site(&bench, &input, &auth, node.node_bin_dir.as_deref(), &mut sink)
                     })
                     .await
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    drop(line_tx);
+                    Err(error)
+                }
             };
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
@@ -1225,11 +1435,10 @@ impl StudioStore {
                                 NoticeLevel::Success,
                             )
                         };
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, level, cx);
@@ -1237,11 +1446,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Create site failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1261,6 +1469,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(
             format!("Migrate {site_name}"),
@@ -1268,10 +1479,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Migrating {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1280,40 +1491,32 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     migrate_site(&bench, &site_name, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "Site migration complete.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
                     }
                     Err(error) => {
                         let msg = format!("Migrate failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1333,6 +1536,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(
             format!("Clear cache: {site_name}"),
@@ -1340,10 +1546,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Clearing cache for {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1352,40 +1558,32 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     clear_site_cache(&bench, &site_name, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "Cleared site cache.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
                     }
                     Err(error) => {
                         let msg = format!("Clear cache failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1405,6 +1603,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation(
             format!("Backup {}", input.site_name),
@@ -1412,10 +1613,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Backing up {}", input.site_name), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1424,40 +1625,32 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     backup_site(&bench, &input, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "Site backup completed.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
                     }
                     Err(error) => {
                         let msg = format!("Backup failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1477,6 +1670,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
         let provider = cx
@@ -1488,6 +1684,8 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Restoring {}", input.site_name), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let db_auth = resolve_db_auth_for_bench(
@@ -1498,8 +1696,6 @@ impl StudioStore {
                 cx,
             )
             .await;
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
 
             let result: Result<()> = match db_auth {
                 Ok(auth) => {
@@ -1510,9 +1706,7 @@ impl StudioStore {
                             bench.node_path.as_deref(),
                         );
                         let mut sink = |line: &str| {
-                            if let Ok(mut buffer) = captured_bg.lock() {
-                                buffer.push(line.to_string());
-                            }
+                            line_tx.unbounded_send(line.to_string()).log_err();
                         };
                         restore_site(
                             &bench,
@@ -1524,35 +1718,32 @@ impl StudioStore {
                     })
                     .await
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    drop(line_tx);
+                    Err(error)
+                }
             };
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "Site restore completed.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
                     }
                     Err(error) => {
                         let msg = format!("Restore failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1572,6 +1763,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
         let provider = cx
@@ -1584,6 +1778,8 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Dropping {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let db_auth = resolve_db_auth_for_bench(
@@ -1594,8 +1790,6 @@ impl StudioStore {
                 cx,
             )
             .await;
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
 
             let result: Result<()> = match db_auth {
                 Ok(auth) => {
@@ -1606,32 +1800,28 @@ impl StudioStore {
                             bench.node_path.as_deref(),
                         );
                         let mut sink = |line: &str| {
-                            if let Ok(mut buffer) = captured_bg.lock() {
-                                buffer.push(line.to_string());
-                            }
+                            line_tx.unbounded_send(line.to_string()).log_err();
                         };
                         drop_site(&bench, &input, &auth, node.node_bin_dir.as_deref(), &mut sink)
                     })
                     .await
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    drop(line_tx);
+                    Err(error)
+                }
             };
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = format!("Dropped site `{site_name}`.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1639,11 +1829,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Drop site failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1663,6 +1852,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let app_name = input.app_name.clone();
         let op_id = self.start_operation(
@@ -1671,10 +1863,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Creating app {app_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1683,29 +1875,22 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     create_app(&bench, &input, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(_) => {
                         let msg = format!("Created app `{app_name}`.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1713,11 +1898,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Create app failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1737,6 +1921,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let source = input.source.clone();
         let op_id = self.start_operation(
@@ -1745,10 +1932,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Fetching app {source}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1757,29 +1944,22 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     get_app(&bench, &input, node.node_bin_dir.as_deref(), &mut sink)
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = format!("Fetched app `{source}`.");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1787,11 +1967,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Get app failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1812,6 +1991,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let bench_path_for_reload = bench.realpath.clone();
         let site_for_reload = site_name.clone();
@@ -1821,10 +2003,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Installing {app_name} on {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1833,9 +2015,7 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     install_app_on_site(
                         &bench,
@@ -1846,22 +2026,17 @@ impl StudioStore {
                     )
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "App installed on site.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1869,11 +2044,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Install app failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1894,6 +2068,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let data_dir = self.data_dir.clone();
         let bench_path_for_reload = bench.realpath.clone();
         let site_for_reload = site_name.clone();
@@ -1903,10 +2080,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Uninstalling {app_name} from {site_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -1915,9 +2092,7 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     uninstall_app_from_site(
                         &bench,
@@ -1928,22 +2103,17 @@ impl StudioStore {
                     )
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "App uninstalled from site.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -1951,11 +2121,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Uninstall app failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -1975,6 +2144,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let installed_sites: Vec<String> = bench
             .sites
             .iter()
@@ -1993,10 +2165,10 @@ impl StudioStore {
             cx,
         );
         self.begin_busy(format!("Removing app {app_name}"), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result: Result<()> = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -2005,9 +2177,7 @@ impl StudioStore {
                         bench.node_path.as_deref(),
                     );
                     let mut sink = |line: &str| {
-                        if let Ok(mut buffer) = captured_bg.lock() {
-                            buffer.push(line.to_string());
-                        }
+                        line_tx.unbounded_send(line.to_string()).log_err();
                     };
                     remove_app(
                         &bench,
@@ -2018,22 +2188,17 @@ impl StudioStore {
                     )
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
                         let msg = "App removed from bench.".to_string();
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -2041,11 +2206,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Remove app failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -2060,6 +2224,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         if bench.manager == BenchManager::Pilot {
             self.set_notice(
                 "Pilot benches manage ports in `bench.toml` (edit `bench.toml` or open Pilot Admin UI).",
@@ -2085,10 +2252,10 @@ impl StudioStore {
         let data_dir = self.data_dir.clone();
         let op_id = self.start_operation("Reassign ports", Some(bench.name.clone()), cx);
         self.begin_busy(format!("Reassigning ports for {}", bench.name), cx);
+        let (line_tx, line_rx) = mpsc::unbounded::<String>();
+        let forwarder = self.spawn_log_forwarder(op_id.clone(), line_rx, cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
-            let captured = Arc::new(Mutex::new(Vec::<String>::new()));
-            let captured_bg = captured.clone();
             let result = cx
                 .background_spawn(async move {
                     let _lock = BenchLock::acquire(&data_dir, &bench.realpath)?;
@@ -2101,9 +2268,7 @@ impl StudioStore {
                         let string_args: Vec<String> =
                             args.iter().map(|arg| (*arg).to_string()).collect();
                         let mut sink = |line: &str| {
-                            if let Ok(mut buffer) = captured_bg.lock() {
-                                buffer.push(line.to_string());
-                            }
+                            line_tx.unbounded_send(line.to_string()).log_err();
                         };
                         run_bench_command(
                             &bench.path,
@@ -2116,11 +2281,7 @@ impl StudioStore {
                     })
                 })
                 .await;
-
-            let lines = captured
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            forwarder.await;
 
             this.update(cx, |this, cx| {
                 this.end_busy(cx);
@@ -2131,11 +2292,10 @@ impl StudioStore {
                             reassigned.block.webserver_port,
                             reassigned.backups.len()
                         );
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Succeeded,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Success, cx);
@@ -2143,11 +2303,10 @@ impl StudioStore {
                     }
                     Err(error) => {
                         let msg = format!("Reassign ports failed: {error}");
-                        this.finish_operation(
+                        this.finish_operation_preserving_lines(
                             &op_id,
                             ActivityStatus::Failed,
                             Some(msg.clone()),
-                            lines,
                             cx,
                         );
                         this.set_notice(msg, NoticeLevel::Error, cx);
@@ -2196,6 +2355,9 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
+        if !self.guard_not_busy(cx) {
+            return;
+        }
         let workspace_target = self.workspace_folders(cx).into_iter().next();
 
         self.begin_busy(format!("Generating .zed/debug.json for {}", bench.name), cx);

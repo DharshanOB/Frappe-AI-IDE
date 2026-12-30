@@ -182,7 +182,7 @@ pub struct FrappeStudioPanel {
     expanded_benches: HashSet<PathBuf>,
     collapsed_groups: HashSet<String>,
     expanded_groups: HashSet<String>,
-    environment_expanded: bool,
+    environment_expanded: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -220,9 +220,16 @@ impl FrappeStudioPanel {
             expanded_benches: HashSet::new(),
             collapsed_groups: HashSet::new(),
             expanded_groups: HashSet::new(),
-            environment_expanded: true,
+            environment_expanded: None,
             _subscriptions: vec![store_subscription, release_subscription],
         }
+    }
+
+    fn is_dashboard_active(&self, cx: &App) -> bool {
+        self.workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item_as::<FrappeStudioDashboard>(cx))
+            .is_some()
     }
 
     pub fn store(&self) -> &Entity<StudioStore> {
@@ -325,6 +332,12 @@ impl FrappeStudioPanel {
         total_benches: usize,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let store = self.store.read(cx);
+        let is_busy = store.is_busy;
+        let is_selected = store
+            .selected_bench_path
+            .as_ref()
+            .is_some_and(|selected| selected == &bench.realpath || selected == &bench.path);
         let expanded = self.is_bench_expanded(bench, total_benches);
         let bench_key = bench.realpath.to_string_lossy().into_owned();
         let bench_for_toggle = bench.realpath.clone();
@@ -402,9 +415,17 @@ impl FrappeStudioPanel {
                     .px_1p5()
                     .py_1()
                     .rounded_sm()
-                    .bg(cx.theme().colors().surface_background)
+                    .bg(if is_selected {
+                        cx.theme().colors().element_selected
+                    } else {
+                        cx.theme().colors().surface_background
+                    })
                     .border_1()
-                    .border_color(cx.theme().colors().border_variant)
+                    .border_color(if is_selected {
+                        cx.theme().colors().border_focused
+                    } else {
+                        cx.theme().colors().border_variant
+                    })
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("studio-toggle-bench-{}", bench.name)))
@@ -414,6 +435,9 @@ impl FrappeStudioPanel {
                             .gap_1()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |store, cx| {
+                                    store.select_bench(bench_for_toggle.clone(), cx);
+                                });
                                 this.toggle_bench_expanded(bench_for_toggle.clone(), expanded, cx);
                             }))
                             .child(
@@ -469,6 +493,7 @@ impl FrappeStudioPanel {
                                         IconName::PlayFilled,
                                     )
                                     .icon_size(IconSize::XSmall)
+                                    .disabled(is_busy)
                                     .tooltip(Tooltip::text("Start Bench"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |store, cx| {
@@ -490,6 +515,7 @@ impl FrappeStudioPanel {
                                             IconName::Debug,
                                         )
                                         .icon_size(IconSize::XSmall)
+                                        .disabled(is_busy)
                                         .tooltip(Tooltip::text(
                                             "Start in Debug Mode (without web)",
                                         ))
@@ -512,6 +538,7 @@ impl FrappeStudioPanel {
                                         IconName::Stop,
                                     )
                                     .icon_size(IconSize::XSmall)
+                                    .disabled(is_busy)
                                     .tooltip(Tooltip::text("Stop Bench"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |store, cx| {
@@ -714,6 +741,7 @@ impl FrappeStudioPanel {
         let url_for_open = site_browser_url(&site.name, bench.ports);
         let bench_for_migrate = bench.realpath.clone();
         let site_for_migrate = site.name.clone();
+        let is_busy = self.store.read(cx).is_busy;
         let globe_color = if bench.status.is_running() {
             Color::Success
         } else {
@@ -813,6 +841,7 @@ impl FrappeStudioPanel {
                             IconName::RotateCw,
                         )
                         .icon_size(IconSize::XSmall)
+                        .disabled(is_busy)
                         .tooltip(Tooltip::text(format!("Migrate {}", site.name)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.store.update(cx, |store, cx| {
@@ -1408,8 +1437,42 @@ impl FrappeStudioPanel {
         let health = store.health.clone();
         let db_auth_summary = store.db_auth_summary(cx);
 
+        let required_issues = health
+            .as_ref()
+            .map(|report| {
+                report
+                    .items
+                    .iter()
+                    .filter(|item| item.required && item.status != HealthItemStatus::Ok)
+                    .count()
+            })
+            .unwrap_or(0);
+        let optional_issues = health
+            .as_ref()
+            .map(|report| {
+                report
+                    .items
+                    .iter()
+                    .filter(|item| !item.required && item.status != HealthItemStatus::Ok)
+                    .count()
+            })
+            .unwrap_or(0);
+        let expanded = self.environment_expanded.unwrap_or(required_issues > 0);
+        let (status_text, status_color) = match &health {
+            None => ("Checking…".to_string(), Color::Muted),
+            Some(_) if required_issues > 0 => (
+                format!(
+                    "{required_issues} issue{}",
+                    if required_issues == 1 { "" } else { "s" }
+                ),
+                Color::Error,
+            ),
+            Some(_) if optional_issues > 0 => (format!("{optional_issues} optional"), Color::Warning),
+            Some(_) => ("Healthy".to_string(), Color::Success),
+        };
+
         let mut env_rows: Vec<gpui::AnyElement> = Vec::new();
-        if self.environment_expanded {
+        if expanded {
             match health {
                 None => {
                     env_rows.push(info_row(
@@ -1494,21 +1557,22 @@ impl FrappeStudioPanel {
                     .id("sidebar-env-header")
                     .w_full()
                     .min_w_0()
+                    .items_center()
                     .justify_between()
                     .px_1()
                     .py_0p5()
                     .rounded_sm()
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.environment_expanded = !this.environment_expanded;
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.environment_expanded = Some(!expanded);
                         cx.notify();
                     }))
                     .child(
                         h_flex()
                             .gap_1()
                             .child(
-                                Icon::new(if self.environment_expanded {
+                                Icon::new(if expanded {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
@@ -1522,6 +1586,11 @@ impl FrappeStudioPanel {
                                     .weight(gpui::FontWeight::SEMIBOLD)
                                     .color(Color::Muted),
                             ),
+                    )
+                    .child(
+                        Label::new(status_text)
+                            .size(LabelSize::XSmall)
+                            .color(status_color),
                     ),
             )
             .when(!env_rows.is_empty(), |section| {
@@ -1749,10 +1818,15 @@ impl Focusable for FrappeStudioPanel {
 
 impl Render for FrappeStudioPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dashboard_active = self.is_dashboard_active(cx);
         let store = self.store.read(cx);
         let benches = store.benches.clone();
         let is_loading = store.is_loading;
-        let notice = store.notice.clone();
+        let notice = if dashboard_active {
+            None
+        } else {
+            store.notice.clone()
+        };
         let running_count = benches
             .iter()
             .filter(|bench| bench.status.is_running())
@@ -1857,8 +1931,16 @@ impl Render for FrappeStudioPanel {
                     .py_1p5()
                     .rounded_md()
                     .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().element_background)
+                    .border_color(if dashboard_active {
+                        cx.theme().colors().border_variant
+                    } else {
+                        cx.theme().colors().border
+                    })
+                    .bg(if dashboard_active {
+                        cx.theme().colors().surface_background
+                    } else {
+                        cx.theme().colors().element_background
+                    })
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1872,9 +1954,17 @@ impl Render for FrappeStudioPanel {
                             .gap_1p5()
                             .child(
                                 div().flex_shrink_0().child(
-                                    Icon::new(IconName::ArrowUpRight)
-                                        .size(IconSize::Small)
-                                        .color(Color::Accent),
+                                    Icon::new(if dashboard_active {
+                                        IconName::Check
+                                    } else {
+                                        IconName::ArrowUpRight
+                                    })
+                                    .size(IconSize::Small)
+                                    .color(if dashboard_active {
+                                        Color::Success
+                                    } else {
+                                        Color::Accent
+                                    }),
                                 ),
                             )
                             .child(
@@ -1883,16 +1973,29 @@ impl Render for FrappeStudioPanel {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .child(
-                                        Label::new("Open Frappe Studio Dashboard")
-                                            .size(LabelSize::Small)
-                                            .weight(gpui::FontWeight::MEDIUM)
-                                            .truncate(),
+                                        Label::new(if dashboard_active {
+                                            "Frappe Studio Dashboard"
+                                        } else {
+                                            "Open Frappe Studio Dashboard"
+                                        })
+                                        .size(LabelSize::Small)
+                                        .weight(gpui::FontWeight::MEDIUM)
+                                        .color(if dashboard_active {
+                                            Color::Muted
+                                        } else {
+                                            Color::Default
+                                        })
+                                        .truncate(),
                                     )
                                     .child(
-                                        Label::new(dashboard_subtitle)
-                                            .size(LabelSize::XSmall)
-                                            .color(Color::Muted)
-                                            .truncate(),
+                                        Label::new(if dashboard_active {
+                                            format!("Active · {dashboard_subtitle}")
+                                        } else {
+                                            dashboard_subtitle
+                                        })
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted)
+                                        .truncate(),
                                     ),
                             ),
                     ),
