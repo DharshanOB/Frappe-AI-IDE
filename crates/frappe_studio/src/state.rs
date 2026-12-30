@@ -646,10 +646,11 @@ impl StudioStore {
             return;
         }
         let pgid = bench.pgid;
+        let bench_name = bench.name.clone();
 
         let data_dir = self.data_dir.clone();
-        let op_id = self.start_operation("Stop bench", Some(bench.name.clone()), cx);
-        self.begin_busy(format!("Stopping {}", bench.name), cx);
+        let op_id = self.start_operation("Stop bench", Some(bench_name.clone()), cx);
+        self.begin_busy(format!("Stopping {bench_name}"), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
             let result: Result<()> = cx
@@ -666,7 +667,7 @@ impl StudioStore {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
-                        let message = format!("Stopped bench `{}`.", bench.name);
+                        let message = format!("Stopped bench `{bench_name}`.");
                         this.finish_operation(
                             &op_id,
                             ActivityStatus::Succeeded,
@@ -840,9 +841,10 @@ impl StudioStore {
         let Some(bench) = self.find_bench(&bench_path).cloned() else {
             return;
         };
-        let label = format!("Initialize Pilot bench {}", bench.name);
+        let bench_name = bench.name.clone();
+        let label = format!("Initialize Pilot bench {bench_name}");
         let data_dir = self.data_dir.clone();
-        let op_id = self.start_operation(label.clone(), Some(bench.name.clone()), cx);
+        let op_id = self.start_operation(label.clone(), Some(bench_name.clone()), cx);
         self.begin_busy(label.clone(), cx);
 
         self.operation_task = cx.spawn(async move |this, cx| {
@@ -869,7 +871,7 @@ impl StudioStore {
                 this.end_busy(cx);
                 match result {
                     Ok(()) => {
-                        let msg = format!("Initialized Pilot bench `{}`.", bench.name);
+                        let msg = format!("Initialized Pilot bench `{bench_name}`.");
                         this.finish_operation(
                             &op_id,
                             ActivityStatus::Succeeded,
