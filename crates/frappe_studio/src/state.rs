@@ -324,7 +324,7 @@ impl StudioStore {
         cx.spawn(async move |this, cx| {
             while let Some(first_line) = receiver.next().await {
                 let mut batch = vec![first_line];
-                while let Ok(Some(next_line)) = receiver.try_next() {
+                while let Ok(next_line) = receiver.try_recv() {
                     batch.push(next_line);
                     if batch.len() >= 32 {
                         break;

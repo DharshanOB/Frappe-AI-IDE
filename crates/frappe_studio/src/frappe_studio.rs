@@ -3,6 +3,7 @@
 mod dashboard;
 #[cfg(test)]
 mod frappe_studio_tests;
+mod modal;
 mod state;
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,7 @@ use workspace::{
 };
 
 pub use dashboard::{DashboardDrawerTarget, DashboardNavigation, DashboardTab, FrappeStudioDashboard};
+pub use modal::{FrappeStudioModal, StudioModalKind};
 pub use state::{ActivityEntry, ActivityStatus, FrappeStudioSettings, NoticeLevel, StudioStore};
 
 actions!(
@@ -138,9 +140,10 @@ pub fn open_dashboard_with(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Entity<FrappeStudioDashboard> {
-    if let Some(bench_path) = navigation.bench_path.clone() {
+    let bench_path = navigation.bench_path.clone();
+    if let Some(path) = bench_path.clone() {
         store.update(cx, |store, cx| {
-            store.select_bench(bench_path, cx);
+            store.select_bench(path, cx);
         });
     }
 
@@ -156,7 +159,7 @@ pub fn open_dashboard_with(
     } else {
         let workspace_handle = workspace.weak_handle();
         let dashboard =
-            cx.new(|cx| FrappeStudioDashboard::new(workspace_handle, store, window, cx));
+            cx.new(|cx| FrappeStudioDashboard::new(workspace_handle, store.clone(), window, cx));
         workspace.add_item_to_active_pane(
             Box::new(dashboard.clone()),
             None,
@@ -167,9 +170,14 @@ pub fn open_dashboard_with(
         dashboard
     };
 
-    dashboard.update(cx, |dashboard, cx| {
-        dashboard.apply_navigation(navigation, window, cx);
-    });
+    if let Some(tab) = navigation.tab {
+        dashboard.update(cx, |dashboard, cx| {
+            dashboard.set_active_tab(tab, cx);
+        });
+    }
+    if let Some(drawer) = navigation.drawer {
+        FrappeStudioModal::open(workspace, store, bench_path, drawer.into(), window, cx);
+    }
     dashboard
 }
 
@@ -246,6 +254,21 @@ impl FrappeStudioPanel {
         self.workspace
             .update(cx, |workspace, cx| {
                 open_dashboard_with(workspace, store, navigation, window, cx);
+            })
+            .log_err();
+    }
+
+    fn open_modal(
+        &self,
+        bench_path: Option<PathBuf>,
+        kind: StudioModalKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                FrappeStudioModal::open(workspace, store, bench_path, kind, window, cx);
             })
             .log_err();
     }
@@ -624,12 +647,9 @@ impl FrappeStudioPanel {
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_dashboard(
-                            DashboardNavigation {
-                                bench_path: Some(bench_for_new_site.clone()),
-                                tab: Some(DashboardTab::Sites),
-                                drawer: Some(DashboardDrawerTarget::NewSite),
-                            },
+                        this.open_modal(
+                            Some(bench_for_new_site.clone()),
+                            StudioModalKind::NewSite,
                             window,
                             cx,
                         );
@@ -892,12 +912,9 @@ impl FrappeStudioPanel {
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_dashboard(
-                            DashboardNavigation {
-                                bench_path: Some(bench_for_new.clone()),
-                                tab: Some(DashboardTab::Apps),
-                                drawer: Some(DashboardDrawerTarget::CreateApp),
-                            },
+                        this.open_modal(
+                            Some(bench_for_new.clone()),
+                            StudioModalKind::CreateApp,
                             window,
                             cx,
                         );
@@ -927,12 +944,9 @@ impl FrappeStudioPanel {
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_dashboard(
-                            DashboardNavigation {
-                                bench_path: Some(bench_for_get.clone()),
-                                tab: Some(DashboardTab::Apps),
-                                drawer: Some(DashboardDrawerTarget::GetApp),
-                            },
+                        this.open_modal(
+                            Some(bench_for_get.clone()),
+                            StudioModalKind::GetApp,
                             window,
                             cx,
                         );
@@ -1511,15 +1525,7 @@ impl FrappeStudioPanel {
                         "Configure MariaDB authentication mode and root credentials in Dashboard",
                     ))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.navigate_dashboard(
-                            DashboardNavigation {
-                                bench_path: None,
-                                tab: None,
-                                drawer: Some(DashboardDrawerTarget::DbCredentials),
-                            },
-                            window,
-                            cx,
-                        );
+                        this.open_modal(None, StudioModalKind::DbCredentials, window, cx);
                     }))
                     .child(
                         h_flex()
@@ -1886,12 +1892,9 @@ impl Render for FrappeStudioPanel {
                                     .icon_size(IconSize::Small)
                                     .tooltip(Tooltip::text("Create New Bench"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.navigate_dashboard(
-                                            DashboardNavigation {
-                                                bench_path: None,
-                                                tab: None,
-                                                drawer: Some(DashboardDrawerTarget::NewBench),
-                                            },
+                                        this.open_modal(
+                                            None,
+                                            StudioModalKind::NewBench,
                                             window,
                                             cx,
                                         );
@@ -2062,14 +2065,9 @@ impl Render for FrappeStudioPanel {
                                             .gap_1()
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.navigate_dashboard(
-                                                    DashboardNavigation {
-                                                        bench_path: None,
-                                                        tab: None,
-                                                        drawer: Some(
-                                                            DashboardDrawerTarget::NewBench,
-                                                        ),
-                                                    },
+                                                this.open_modal(
+                                                    None,
+                                                    StudioModalKind::NewBench,
                                                     window,
                                                     cx,
                                                 );

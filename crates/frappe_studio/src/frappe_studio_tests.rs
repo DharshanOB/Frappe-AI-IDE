@@ -9,8 +9,8 @@ use workspace::{Workspace, dock::Panel as _};
 
 use crate::{
     DashboardDrawerTarget, DashboardNavigation, DashboardTab, FrappeStudioDashboard,
-    FrappeStudioPanel, FrappeStudioSettings, StudioStore, open_dashboard_with, shorten_branch,
-    shorten_version,
+    FrappeStudioModal, FrappeStudioPanel, FrappeStudioSettings, StudioModalKind, StudioStore,
+    open_dashboard_with, shorten_branch, shorten_version,
 };
 
 fn init_test(cx: &mut TestAppContext) {
@@ -110,6 +110,29 @@ async fn panel_discovers_benches_and_deep_links_dashboard(cx: &mut TestAppContex
         assert_eq!(store.benches[0].sites.len(), 1);
         assert_eq!(store.benches[0].sites[0].name, "demo.localhost");
         assert!(store.health.is_some());
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        FrappeStudioModal::open(
+            workspace,
+            store.clone(),
+            Some(bench_path.clone()),
+            StudioModalKind::NewSite,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace.active_item_as::<FrappeStudioDashboard>(cx).is_none(),
+            "opening a modal directly must not open the full dashboard tab"
+        );
+        let active_modal = workspace
+            .active_modal::<FrappeStudioModal>(cx)
+            .expect("expected FrappeStudioModal to be active");
+        assert_eq!(active_modal.read(cx).kind(), &StudioModalKind::NewSite);
     });
 
     let dashboard: Entity<FrappeStudioDashboard> = workspace.update_in(cx, |workspace, window, cx| {
