@@ -751,6 +751,18 @@ fn tool_create_bench(arguments: &Value, config: &McpServerConfig) -> Result<Valu
     }))
 }
 
+fn find_live_record(
+    registry: &ProcessRegistry,
+    bench_realpath: &Path,
+) -> Result<Option<RunningBenchRecord>> {
+    let target = fs::canonicalize(bench_realpath).unwrap_or_else(|_| bench_realpath.to_path_buf());
+    Ok(registry.load_live_records()?.into_iter().find(|record| {
+        let candidate =
+            fs::canonicalize(&record.bench_path).unwrap_or_else(|_| record.bench_path.clone());
+        candidate == target
+    }))
+}
+
 fn tool_start_bench(arguments: &Value, config: &McpServerConfig) -> Result<Value> {
     let bench = load_bench(arguments)?;
     let mode = match optional_string(arguments, "mode").as_deref() {
@@ -761,27 +773,26 @@ fn tool_start_bench(arguments: &Value, config: &McpServerConfig) -> Result<Value
     let node_override = optional_string(arguments, "node_version");
     let _lock = BenchLock::acquire(&config.data_dir, &bench.realpath)?;
     let registry = ProcessRegistry::new(config.data_dir.clone());
-    if let Some(existing) = registry.get_live_record(&bench.realpath)? {
+    let log_file = bench_log_path(&config.data_dir, &bench.realpath);
+    if let Some(existing) = find_live_record(&registry, &bench.realpath)? {
         return Ok(json!({
             "already_running": true,
             "bench": bench.name,
             "pgid": existing.pgid,
             "mode": format!("{:?}", existing.mode),
-            "log_file": existing.log_file,
+            "log_file": log_file,
         }));
     }
 
     let node = resolve_existing_bench_node(node_override.as_deref(), bench.node_path.as_deref());
-    let log_file = bench_log_path(&config.data_dir, &bench.realpath);
     let pgid = spawn_bench_process(&bench, mode, node.node_bin_dir.as_deref(), &log_file)?;
 
-    registry.record_started(RunningBenchRecord {
-        bench_realpath: bench.realpath.clone(),
+    registry.register(RunningBenchRecord {
+        bench_path: bench.realpath.clone(),
         pgid,
         mode,
         owner_window_id: "mcp".to_string(),
         started_at: chrono::Utc::now().to_rfc3339(),
-        log_file: log_file.clone(),
     })?;
 
     Ok(json!({
@@ -800,12 +811,10 @@ fn tool_stop_bench(arguments: &Value, config: &McpServerConfig) -> Result<Value>
     let bench = load_bench(arguments)?;
     let _lock = BenchLock::acquire(&config.data_dir, &bench.realpath)?;
     let registry = ProcessRegistry::new(config.data_dir.clone());
-    let pgid = registry
-        .get_live_record(&bench.realpath)?
-        .map(|record| record.pgid);
+    let pgid = find_live_record(&registry, &bench.realpath)?.map(|record| record.pgid);
 
     stop_bench_process(&bench, pgid, STOP_GRACE_TIMEOUT)?;
-    registry.remove(&bench.realpath)?;
+    registry.unregister(&bench.realpath)?;
 
     Ok(json!({
         "stopped": true,
@@ -846,7 +855,7 @@ fn tool_reassign_ports(arguments: &Value, config: &McpServerConfig) -> Result<Va
     );
     let _lock = BenchLock::acquire(&config.data_dir, &bench.realpath)?;
     let registry = ProcessRegistry::new(config.data_dir.clone());
-    if registry.get_live_record(&bench.realpath)?.is_some() {
+    if find_live_record(&registry, &bench.realpath)?.is_some() {
         bail!("Stop bench `{}` before reassigning its ports.", bench.name);
     }
 
