@@ -115,8 +115,6 @@ pub fn build_pilot_new_site_args(input: &CreateSiteInput) -> Result<Vec<String>>
         args.extend(apps);
     }
 
-    args.push("--set-config".to_string());
-    args.push("developer_mode=1".to_string());
     Ok(args)
 }
 
@@ -131,6 +129,14 @@ pub fn create_site(
         let args = build_pilot_new_site_args(input)?;
         let secrets: Vec<&str> = vec![input.admin_password.as_str()];
         run_pilot_command(bench, false, &args, node_bin_dir, &secrets, on_line)?;
+        let dev_mode_args = vec![
+            "--site".to_string(),
+            input.site_name.trim().to_string(),
+            "set-config".to_string(),
+            "developer_mode".to_string(),
+            "1".to_string(),
+        ];
+        run_frappe_cli_command(bench, &dev_mode_args, node_bin_dir, &secrets, on_line)?;
         return Ok(());
     }
 
@@ -420,8 +426,6 @@ mod tests {
                 "--apps",
                 "frappe",
                 "erpnext",
-                "--set-config",
-                "developer_mode=1",
             ]
         );
         Ok(())

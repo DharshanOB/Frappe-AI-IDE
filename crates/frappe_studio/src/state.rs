@@ -15,7 +15,7 @@ use frappe_studio_core::{
     bench_discovery::{DiscoverBenchesOptions, discover_benches},
     bench_runner::{
         build_bench_assets, create_bench, init_pilot_bench, list_site_apps, run_bench_command,
-        run_frappe_cli_command, run_pilot_command, site_console_command, spawn_bench_process,
+        run_frappe_cli_command, site_console_command, spawn_bench_process,
         stop_bench_process,
     },
     debugger_config::generate_zed_debug_config,
@@ -551,9 +551,6 @@ impl StudioStore {
     }
 
     pub fn check_db_credentials(&mut self, cx: &mut Context<Self>) {
-        if !cx.has_global::<zed_credentials_provider::ZedCredentialsProvider>() {
-            return;
-        }
         let provider = zed_credentials_provider::global(cx);
         cx.spawn(async move |this, cx| {
             let existing = provider
@@ -611,14 +608,6 @@ impl StudioStore {
             );
             return;
         }
-        if !cx.has_global::<zed_credentials_provider::ZedCredentialsProvider>() {
-            self.set_notice(
-                "System credentials provider is unavailable in this environment.",
-                NoticeLevel::Error,
-                cx,
-            );
-            return;
-        }
         let provider = zed_credentials_provider::global(cx);
         let effective_user = username
             .map(|value| value.trim().to_string())
@@ -633,7 +622,7 @@ impl StudioStore {
                 Ok(()) => {
                     this.has_saved_db_password = true;
                     this.set_notice(
-                        "Saved MariaDB root password to system keychain.",
+                        "Saved MariaDB root password.",
                         NoticeLevel::Success,
                         cx,
                     );
@@ -652,9 +641,6 @@ impl StudioStore {
     }
 
     pub fn clear_db_password(&mut self, cx: &mut Context<Self>) {
-        if !cx.has_global::<zed_credentials_provider::ZedCredentialsProvider>() {
-            return;
-        }
         let provider = zed_credentials_provider::global(cx);
         cx.spawn(async move |this, cx| {
             let result = provider.delete_credentials(DB_CREDENTIALS_URL, cx).await;
@@ -1051,39 +1037,20 @@ impl StudioStore {
                     let mut sink = |line: &str| {
                         line_tx.unbounded_send(line.to_string()).log_err();
                     };
-                    match bench.manager {
-                        BenchManager::Pilot => {
-                            let args = vec![
-                                "set-site-config".to_string(),
-                                site_name.clone(),
-                                "developer_mode=1".to_string(),
-                            ];
-                            run_pilot_command(
-                                &bench,
-                                false,
-                                &args,
-                                node.node_bin_dir.as_deref(),
-                                &[],
-                                &mut sink,
-                            )?;
-                        }
-                        BenchManager::Bench => {
-                            let args = vec![
-                                "--site".to_string(),
-                                site_name.clone(),
-                                "set-config".to_string(),
-                                "developer_mode".to_string(),
-                                "1".to_string(),
-                            ];
-                            run_bench_command(
-                                &bench.path,
-                                &args,
-                                node.node_bin_dir.as_deref(),
-                                &[],
-                                &mut sink,
-                            )?;
-                        }
-                    }
+                    let args = vec![
+                        "--site".to_string(),
+                        site_name.clone(),
+                        "set-config".to_string(),
+                        "developer_mode".to_string(),
+                        "1".to_string(),
+                    ];
+                    run_frappe_cli_command(
+                        &bench,
+                        &args,
+                        node.node_bin_dir.as_deref(),
+                        &[],
+                        &mut sink,
+                    )?;
                     Ok(())
                 })
                 .await;
@@ -1374,9 +1341,7 @@ impl StudioStore {
         }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
-        let provider = cx
-            .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
-            .then(|| zed_credentials_provider::global(cx));
+        let provider = Some(zed_credentials_provider::global(cx));
         let site_name = input.site_name.clone();
         let op_id = self.start_operation(
             format!("Create site {site_name}"),
@@ -1675,9 +1640,7 @@ impl StudioStore {
         }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
-        let provider = cx
-            .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
-            .then(|| zed_credentials_provider::global(cx));
+        let provider = Some(zed_credentials_provider::global(cx));
         let op_id = self.start_operation(
             format!("Restore {}", input.site_name),
             Some(bench.name.clone()),
@@ -1768,9 +1731,7 @@ impl StudioStore {
         }
         let settings = FrappeStudioSettings::get_global(cx).clone();
         let data_dir = self.data_dir.clone();
-        let provider = cx
-            .has_global::<zed_credentials_provider::ZedCredentialsProvider>()
-            .then(|| zed_credentials_provider::global(cx));
+        let provider = Some(zed_credentials_provider::global(cx));
         let site_name = input.site_name.clone();
         let op_id = self.start_operation(
             format!("Drop site {site_name}"),

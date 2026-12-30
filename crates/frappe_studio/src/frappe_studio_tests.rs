@@ -159,4 +159,23 @@ async fn settings_and_format_helpers_work(cx: &mut TestAppContext) {
     assert_eq!(shorten_branch("develop"), "develop");
     assert_eq!(shorten_version("Redis server v=7.0.15 sha=0000"), "7.0.15");
     assert_eq!(shorten_version("Python 3.12.3"), "3.12.3");
+
+    let temp = tempfile::tempdir().unwrap();
+    let fake_fs = FakeFs::new(cx.executor());
+    let project = Project::test(fake_fs, [], cx).await;
+    let store = cx.new(|cx| StudioStore::new(project, Some(temp.path().join("data")), cx));
+    store.update(cx, |store, cx| {
+        store.save_db_password(Some("root".to_string()), "secret123".to_string(), cx);
+    });
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| {
+        assert!(store.has_saved_db_password);
+    });
+    store.update(cx, |store, cx| {
+        store.clear_db_password(cx);
+    });
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| {
+        assert!(!store.has_saved_db_password);
+    });
 }
