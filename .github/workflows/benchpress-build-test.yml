@@ -32,19 +32,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Free disk space
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
-          df -h
-
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 200
 
-      - name: Install Linux dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: ./script/linux
+      - name: Install Linux dependencies & restore mtimes
+        run: |
+          chmod +x ./script/ci-linux-deps.sh
+          ./script/ci-linux-deps.sh
 
       - name: Ensure Rust toolchain
         run: |
@@ -55,8 +51,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: benchpress-test
+          key: benchpress-test-ws-v1
           cache-all-crates: true
+          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
 
       - name: Run CI tests
@@ -94,19 +91,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - name: Free disk space
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
-          df -h
-
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 200
 
-      - name: Install Linux dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: ./script/linux
+      - name: Install Linux dependencies & restore mtimes
+        run: |
+          chmod +x ./script/ci-linux-deps.sh
+          ./script/ci-linux-deps.sh
 
       - name: Ensure Rust toolchain
         run: |
@@ -117,8 +110,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: benchpress-build
+          key: benchpress-build-ws-v1
           cache-all-crates: true
+          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
 
       - name: Run CI build
