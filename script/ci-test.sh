@@ -31,6 +31,6 @@ fi
   echo "==> Testing default settings"
   cargo test --locked -p settings --lib default_settings
 
-  echo "==> Checking agent_servers"
-  cargo check --locked -p agent_servers
+  echo "==> Checking agent_servers and onboarding"
+  cargo check --locked -p agent_servers -p onboarding
 } 2>&1 | tee "$OUTPUT_DIR/test.log"

@@ -6670,6 +6670,7 @@ dependencies = [
  "util",
  "uuid",
  "workspace",
+ "zed_actions",
  "zed_credentials_provider",
 ]
 
@@ -12800,6 +12801,8 @@ dependencies = [
  "component",
  "db",
  "documented",
+ "frappe_studio",
+ "frappe_studio_core",
  "fs",
  "fuzzy",
  "gpui",
@@ -12810,6 +12813,7 @@ dependencies = [
  "schemars 1.0.4",
  "serde",
  "settings",
+ "task",
  "telemetry",
  "theme",
  "theme_settings",

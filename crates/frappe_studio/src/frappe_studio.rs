@@ -52,6 +52,10 @@ struct StudioStoreRegistry {
 
 impl Global for StudioStoreRegistry {}
 
+pub fn studio_store(workspace: &Workspace, cx: &mut App) -> Entity<StudioStore> {
+    get_or_create_store(workspace, cx)
+}
+
 fn get_or_create_store(workspace: &Workspace, cx: &mut App) -> Entity<StudioStore> {
     let workspace_id = workspace.project().entity_id();
     if let Some(registry) = cx.try_global::<StudioStoreRegistry>() {

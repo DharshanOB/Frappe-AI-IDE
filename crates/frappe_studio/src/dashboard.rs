@@ -3298,6 +3298,23 @@ impl Render for FrappeStudioDashboard {
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.pick_and_add_existing_bench(window, cx);
                                                 })),
+                                            )
+                                            .child(
+                                                Button::new(
+                                                    "empty-open-onboarding",
+                                                    "Open Setup Guide",
+                                                )
+                                                .style(ButtonStyle::Subtle)
+                                                .start_icon(
+                                                    Icon::new(IconName::Settings)
+                                                        .size(IconSize::Small),
+                                                )
+                                                .on_click(|_, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(zed_actions::OpenOnboarding),
+                                                        cx,
+                                                    );
+                                                }),
                                             ),
                                     )
                                     .into_any_element(),
