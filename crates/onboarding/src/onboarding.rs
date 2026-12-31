@@ -451,7 +451,7 @@ impl Render for Onboarding {
                                             .bg(cx.theme().colors().surface_background)
                                             .child(
                                                 Icon::new(IconName::Server)
-                                                    .size(IconSize::Large)
+                                                    .size(IconSize::XLarge)
                                                     .color(Color::Accent),
                                             ),
                                     )
