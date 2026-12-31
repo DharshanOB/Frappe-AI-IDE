@@ -17,8 +17,8 @@ use serde::Deserialize;
 use settings::{SettingsStore, VsCodeSettingsSource};
 use std::sync::Arc;
 use ui::{
-    KeyBinding, ParentElement as _, StatefulInteractiveElement, TintColor, WithScrollbar as _,
-    prelude::*, rems_from_px,
+    KeyBinding, ParentElement as _, StatefulInteractiveElement, TintColor, Vector, VectorName,
+    WithScrollbar as _, prelude::*, rems_from_px,
 };
 use util::ResultExt as _;
 
@@ -440,21 +440,10 @@ impl Render for Onboarding {
                                 h_flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(
-                                        h_flex()
-                                            .size(rems(2.5))
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_lg()
-                                            .border_1()
-                                            .border_color(cx.theme().colors().border)
-                                            .bg(cx.theme().colors().surface_background)
-                                            .child(
-                                                Icon::new(IconName::Server)
-                                                    .size(IconSize::XLarge)
-                                                    .color(Color::Accent),
-                                            ),
-                                    )
+                                    .child(Vector::square(
+                                        VectorName::BenchpressLogo,
+                                        rems_from_px(40_f32),
+                                    ))
                                     .child(
                                         v_flex()
                                             .child(

@@ -17,7 +17,7 @@ use frappe_studio_core::{
 use gpui::{
     Action, App, AsyncWindowContext, ClipboardItem, Context, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Global, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
-    Styled, Subscription, WeakEntity, Window, actions, px,
+    Styled, Subscription, WeakEntity, Window, px,
 };
 use settings::{DockSide, Settings as _};
 use ui::{Icon, IconButton, IconName, IconSize, Label, LabelSize, Tooltip, prelude::*};
@@ -30,18 +30,7 @@ use workspace::{
 pub use dashboard::{DashboardDrawerTarget, DashboardNavigation, DashboardTab, FrappeStudioDashboard};
 pub use modal::{FrappeStudioModal, StudioModalKind};
 pub use state::{ActivityEntry, ActivityStatus, FrappeStudioSettings, NoticeLevel, StudioStore};
-
-actions!(
-    frappe_studio,
-    [
-        /// Toggles focus on the Frappe Studio dock panel.
-        ToggleFocus,
-        /// Opens the full-width Frappe Studio dashboard tab in the active workspace pane.
-        OpenDashboard,
-        /// Refreshes local Frappe benches and environment health.
-        Refresh,
-    ]
-);
+pub use zed_actions::frappe_studio::{OpenDashboard, Refresh, ToggleFocus};
 
 const PANEL_KEY: &str = "FrappeStudioPanel";
 
